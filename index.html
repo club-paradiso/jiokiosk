@@ -5,6 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>방문예약 예외 확인 키오스크</title>
 
+    <!-- 아이패드 '홈 화면에 추가' 시 전체 화면 실행 -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="방문예약 키오스크">
+
+    <!-- 실시간 연동 설정 및 동기화 모듈 (불러오지 못해도 키오스크는 그대로 동작) -->
+    <script src="firebase-config.js"></script>
+    <script src="kiosk-sync.js"></script>
+
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
 
@@ -102,6 +112,19 @@
         .progress-fill {
             transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
         }
+
+        /* 원격 잠금 오버레이 */
+        @keyframes lockFade {
+            0% { opacity: 0; }
+            100% { opacity: 1; }
+        }
+        #lock-overlay.is-visible {
+            animation: lockFade 0.22s ease-out forwards;
+        }
+        html.kiosk-locked,
+        html.kiosk-locked body {
+            overflow: hidden;
+        }
     </style>
 </head>
 <body class="bg-toss-bg text-toss-ink min-h-screen flex flex-col font-sans">
@@ -172,6 +195,22 @@
             </div>
             <div id="lang-modal-grid" class="grid grid-cols-2 gap-3 max-h-[68vh] overflow-y-auto pr-0.5">
                 <!-- JS로 10개 언어 버튼 렌더링 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- 관리자 원격 잠금 오버레이 (모든 터치 차단) -->
+    <div id="lock-overlay" class="fixed inset-0 z-[100] hidden bg-toss-bg" role="alertdialog" aria-modal="true" aria-labelledby="lock-message" aria-describedby="lock-sub-message">
+        <div class="h-full w-full flex items-center justify-center px-6 sm:px-10 py-10">
+            <div class="w-full max-w-2xl bg-white rounded-[36px] px-8 sm:px-14 py-12 sm:py-16 text-center shadow-[0_12px_40px_rgba(25,31,40,0.08)]">
+                <div class="w-20 h-20 mx-auto rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center mb-8">
+                    <svg class="w-10 h-10" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"></path>
+                    </svg>
+                </div>
+                <h1 id="lock-message" class="text-[32px] sm:text-[44px] font-bold text-toss-ink leading-[1.28] tracking-[-0.03em] break-keep whitespace-pre-line"></h1>
+                <p id="lock-sub-message" class="text-[18px] sm:text-[21px] text-toss-inkLight font-medium mt-4 leading-relaxed break-keep whitespace-pre-line"></p>
+                <p id="lock-clock" class="mt-10 inline-flex items-center h-11 px-5 rounded-full bg-toss-bg text-toss-inkMuted text-[16px] sm:text-[17px] font-bold tabular-nums"></p>
             </div>
         </div>
     </div>
@@ -1907,6 +1946,7 @@
 
             if (currentStep === 'result') {
                 startResultTimer(getResultTimerDuration(resultType));
+                if (window.kioskRemote) window.kioskRemote.logResult();
             } else if (currentStep === 'step2' || currentStep === 'step3') {
                 resetIdleTimer();
             }
@@ -2044,6 +2084,7 @@
 
             main.innerHTML = `<div class="${animate ? 'step-enter' : ''} flex-1 flex flex-col">${html}</div>`;
             renderFooter();
+            if (window.kioskRemote) window.kioskRemote.publishLive();
         }
 
         /**
@@ -2868,6 +2909,7 @@
         function toggleLargeText() {
             isLargeText = !isLargeText;
             document.documentElement.classList.toggle('large-text', isLargeText);
+            if (window.kioskRemote) window.kioskRemote.publishLive();
 
             const btn = document.getElementById('btn-large-text');
             if (!btn) return;
@@ -2937,6 +2979,186 @@
         } else {
             initApp();
         }
+    </script>
+
+    <script>
+        /**
+         * 관리자 실시간 연동 (kiosk-sync.js)
+         * - 상태 전송: /kiosks/{id}/status (온라인·마지막 응답), /kiosks/{id}/live (현재 단계·언어·선택 항목)
+         * - 이용 기록: 결과 화면 도달 시 /logs/YYYY-MM-DD/ 에 익명 1건
+         * - 원격 제어 수신: /control/{id} (잠금·안내 문구·원격 초기화)
+         * 개인정보는 수집하지 않습니다. 선택 항목은 화면에 있는 범주 이름(한국어)만 보냅니다.
+         */
+        (function () {
+            const noop = () => {};
+            window.kioskRemote = { publishLive: noop, logResult: noop, isLocked: () => false };
+
+            const Sync = window.KioskSync;
+            if (!Sync) {
+                console.warn('[키오스크] kiosk-sync.js를 불러오지 못해 관리자 연동 없이 동작합니다.');
+                return;
+            }
+
+            const cfg = Sync.config || {};
+            const HEARTBEAT_MS = 20000;
+            let backend = null;
+            let locked = false;
+            let resetBaseline = null;
+            let clockTimer = null;
+
+            /** 지금 화면에서 눌러둔 항목 ID */
+            function currentSelectionIds() {
+                if (currentStep === 'step2') return [...selectedExemptIds];
+                if (currentStep === 'step3') return [...selectedTaskIds];
+                if (currentStep === 'result') {
+                    if (resultType === 'exempt_doc_ok') return [...selectedExemptIds];
+                    if (resultType === 'reserved' || resultType === 'need_reservation') return [];
+                    return [...selectedTaskIds];
+                }
+                return [];
+            }
+
+            function snapshot() {
+                const ids = currentSelectionIds();
+                return {
+                    step: currentStep,
+                    lang: currentLang,
+                    largeText: isLargeText,
+                    itemIds: ids,
+                    items: ids.map((id) => (getItemById(id) || {}).ko).filter(Boolean),
+                    resultType: currentStep === 'result' ? (resultType || '') : '',
+                    locked
+                };
+            }
+
+            function publishLive() {
+                if (!backend) return;
+                const data = snapshot();
+                data.updatedAt = backend.timestamp();
+                backend.set(Sync.paths.live, data).catch((error) => console.warn('[키오스크] 현황 전송 실패', error));
+            }
+
+            function logResult() {
+                if (!backend || currentStep !== 'result' || !resultType) return;
+                const data = snapshot();
+                const now = backend.serverNow();
+                backend.push(Sync.paths.logs(Sync.dateKey(now)), {
+                    timestamp: backend.timestamp(),
+                    lang: data.lang,
+                    resultType: data.resultType,
+                    items: data.items,
+                    largeText: data.largeText
+                }).catch((error) => console.warn('[키오스크] 이용 기록 저장 실패', error));
+            }
+
+            /* ---------------- 잠금 오버레이 ---------------- */
+            const overlay = document.getElementById('lock-overlay');
+            const lockedTargets = () => [
+                document.querySelector('header'),
+                document.getElementById('app-main'),
+                document.getElementById('app-footer'),
+                document.getElementById('lang-modal')
+            ].filter(Boolean);
+
+            function updateClock() {
+                const el = document.getElementById('lock-clock');
+                if (!el) return;
+                try {
+                    el.textContent = new Intl.DateTimeFormat('ko-KR', {
+                        timeZone: cfg.timeZone || 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false
+                    }).format(new Date());
+                } catch (error) {
+                    el.textContent = '';
+                }
+            }
+
+            function applyControl(control) {
+                const ctrl = control || {};
+                const nextLocked = ctrl.locked === true;
+
+                document.getElementById('lock-message').textContent =
+                    String(ctrl.message || '').trim() || cfg.defaultLockMessage || '잠시 이용할 수 없어요';
+                document.getElementById('lock-sub-message').textContent =
+                    String(ctrl.subMessage || '').trim() || cfg.defaultLockSubMessage || '';
+
+                // 원격 초기화: 처음 받은 값은 기준점으로만 쓰고, 그 뒤에 바뀐 값만 실행
+                const resetAt = Number(ctrl.resetAt) || 0;
+                if (resetBaseline === null) {
+                    resetBaseline = resetAt;
+                } else if (resetAt > resetBaseline) {
+                    resetBaseline = resetAt;
+                    closeLanguageModal();
+                    resetAll();
+                }
+
+                if (nextLocked === locked) return;
+                locked = nextLocked;
+
+                if (locked) {
+                    // 다음 방문객에게 이전 화면이 남지 않도록 첫 화면으로 돌려 둠
+                    closeLanguageModal();
+                    resetAll();
+                    overlay.classList.remove('hidden');
+                    overlay.classList.add('is-visible');
+                    document.documentElement.classList.add('kiosk-locked');
+                    lockedTargets().forEach((el) => el.setAttribute('inert', ''));
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                    updateClock();
+                    clockTimer = setInterval(updateClock, 15000);
+                } else {
+                    overlay.classList.add('hidden');
+                    overlay.classList.remove('is-visible');
+                    document.documentElement.classList.remove('kiosk-locked');
+                    lockedTargets().forEach((el) => el.removeAttribute('inert'));
+                    clearInterval(clockTimer);
+                    clockTimer = null;
+                }
+                publishLive();
+            }
+
+            // 잠금 상태에서는 오버레이 바깥의 어떤 터치·키 입력도 통과시키지 않음
+            ['click', 'touchstart', 'pointerdown', 'keydown'].forEach((type) => {
+                document.addEventListener(type, (event) => {
+                    if (!locked) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                }, { capture: true, passive: false });
+            });
+
+            /* ---------------- 연결 상태(Presence / Heartbeat) ---------------- */
+            function startPresence() {
+                const statusPath = Sync.paths.status;
+                backend.onConnected((connected) => {
+                    if (!connected) return;
+                    backend.onDisconnectUpdate(statusPath, { online: false, lastSeen: backend.timestamp() })
+                        .then(() => backend.update(statusPath, { online: true, lastSeen: backend.timestamp() }))
+                        .then(() => publishLive())
+                        .catch((error) => console.warn('[키오스크] 연결 상태 전송 실패', error));
+                });
+
+                const beat = () => backend.update(statusPath, { online: true, lastSeen: backend.timestamp() })
+                    .catch((error) => console.warn('[키오스크] 응답 신호 전송 실패', error));
+                setInterval(beat, HEARTBEAT_MS);
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible') beat();
+                });
+            }
+
+            window.kioskRemote = {
+                publishLive,
+                logResult,
+                isLocked: () => locked
+            };
+
+            Sync.ready.then((ready) => {
+                backend = ready;
+                startPresence();
+                backend.subscribe(Sync.paths.control, applyControl);
+                publishLive();
+            }).catch(() => {
+                // 연결 실패 시에도 키오스크 화면은 그대로 사용
+            });
+        })();
     </script>
 </body>
 </html>

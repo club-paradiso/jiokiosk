@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>키오스크 관리자</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['"Pretendard Variable"', 'Pretendard', '-apple-system', 'BlinkMacSystemFont', '"Apple SD Gothic Neo"', 'sans-serif'],
+                    },
+                    colors: {
+                        toss: {
+                            blue: '#3182F6',
+                            blueHover: '#1B64DA',
+                            blueLight: '#E8F3FF',
+                            bg: '#F2F4F6',
+                            surface: '#F9FAFB',
+                            border: '#E5E8EB',
+                            ink: '#191F28',
+                            inkSub: '#333D4B',
+                            inkMuted: '#4E5968',
+                            inkLight: '#6B7684',
+                            inkFaint: '#8B95A1',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <script src="firebase-config.js"></script>
+    <script src="kiosk-sync.js"></script>
+
+    <style>
+        html {
+            background-color: #F2F4F6;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+        body { letter-spacing: -0.02em; }
+        .tactile {
+            transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1), background-color 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+        }
+        .tactile:active:not(:disabled) { transform: scale(0.98); }
+        .bar-fill { transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1); }
+        @keyframes flash {
+            0% { background-color: #E8F3FF; }
+            100% { background-color: transparent; }
+        }
+        .row-new { animation: flash 1.6s ease-out; }
+        @keyframes toastIn {
+            0% { opacity: 0; transform: translate(-50%, 10px); }
+            100% { opacity: 1; transform: translate(-50%, 0); }
+        }
+        .toast-in { animation: toastIn 0.2s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-toss-bg text-toss-ink min-h-screen font-sans">
+
+    <!-- PIN 로그인 -->
+    <div id="gate" class="fixed inset-0 z-50 bg-toss-bg flex items-center justify-center p-6">
+        <form id="gate-form" class="w-full max-w-sm bg-white rounded-[28px] p-8 shadow-[0_12px_40px_rgba(25,31,40,0.08)]" autocomplete="off">
+            <div class="w-14 h-14 rounded-2xl bg-toss-blueLight text-toss-blue flex items-center justify-center mb-6">
+                <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"></path>
+                </svg>
+            </div>
+            <h1 class="text-[24px] font-bold tracking-[-0.03em]">키오스크 관리자</h1>
+            <p id="gate-hint" class="text-[15px] text-toss-inkLight font-medium mt-1.5">관리자 PIN을 입력해 주세요.</p>
+            <label for="gate-input" class="sr-only" id="gate-label">관리자 PIN</label>
+            <input id="gate-input" type="password" inputmode="numeric" autocomplete="off"
+                class="mt-6 w-full h-14 px-5 rounded-2xl bg-toss-bg text-[20px] font-bold tracking-[0.2em] outline-none focus:ring-2 focus:ring-toss-blue placeholder:tracking-normal placeholder:font-medium placeholder:text-[16px] placeholder:text-toss-inkFaint"
+                placeholder="PIN">
+            <p id="gate-error" class="hidden mt-3 text-[14px] font-bold text-[#E11D48]"></p>
+            <button id="gate-submit" type="submit"
+                class="tactile mt-5 w-full h-14 rounded-2xl bg-toss-blue hover:bg-toss-blueHover text-white text-[17px] font-bold disabled:opacity-60">
+                들어가기
+            </button>
+        </form>
+    </div>
+
+    <!-- 대시보드 -->
+    <div id="app" class="hidden">
+        <header class="sticky top-0 z-30 bg-toss-bg/90 backdrop-blur-xl">
+            <div class="max-w-7xl mx-auto px-6 h-[72px] flex items-center justify-between gap-4">
+                <div class="flex items-center gap-3 min-w-0">
+                    <h1 class="text-[20px] font-bold tracking-[-0.03em] truncate">키오스크 관리자</h1>
+                    <span id="mode-badge" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[13px] font-bold bg-white text-toss-inkLight">
+                        <span class="w-2 h-2 rounded-full bg-toss-inkFaint"></span><span>연결 중</span>
+                    </span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <span id="today-label" class="hidden sm:inline text-[14px] font-bold text-toss-inkLight tabular-nums"></span>
+                    <a href="./" target="_blank" rel="noopener" class="tactile h-10 px-4 rounded-xl bg-white text-toss-inkSub text-[14px] font-bold inline-flex items-center shadow-[0_1px_3px_rgba(0,0,0,0.06)]">키오스크 화면 열기</a>
+                    <button id="btn-logout" type="button" class="tactile h-10 px-4 rounded-xl bg-white text-toss-inkLight text-[14px] font-bold shadow-[0_1px_3px_rgba(0,0,0,0.06)]">로그아웃</button>
+                </div>
+            </div>
+        </header>
+
+        <main class="max-w-7xl mx-auto px-6 pb-16">
+            <div id="demo-banner" class="hidden mb-5 rounded-[20px] bg-[#FFF8EB] ring-1 ring-inset ring-[#FDE3B3] px-5 py-4 text-[14px] font-medium text-[#7C4000] leading-relaxed">
+                <b class="text-[#9A4D00]">데모 모드로 동작 중이에요.</b>
+                firebase-config.js에 Firebase 설정값이 없어서, 이 브라우저 안의 탭끼리만 연동돼요.
+                위의 <b>키오스크 화면 열기</b>로 새 탭을 띄워 두 화면을 나란히 놓고 시험해 보세요.
+            </div>
+            <div id="error-banner" class="hidden mb-5 rounded-[20px] bg-[#FFF0F0] ring-1 ring-inset ring-[#FBCFD7] px-5 py-4 text-[14px] font-medium text-[#9F1239] leading-relaxed"></div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <!-- 왼쪽: 모니터링 + 원격 제어 -->
+                <div class="lg:col-span-5 space-y-5">
+                    <!-- 실시간 모니터링 -->
+                    <section class="bg-white rounded-[28px] p-6 shadow-[0_4px_20px_rgba(25,31,40,0.04)]">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-[18px] font-bold">아이패드 현황</h2>
+                            <span id="presence-badge" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[13px] font-bold bg-toss-bg text-toss-inkLight">
+                                <span class="w-2 h-2 rounded-full bg-toss-inkFaint"></span><span>확인 중</span>
+                            </span>
+                        </div>
+                        <p id="presence-detail" class="text-[13px] text-toss-inkFaint font-medium mt-1 tabular-nums">아직 응답이 없어요</p>
+
+                        <div class="mt-5 rounded-[20px] bg-toss-surface ring-1 ring-inset ring-toss-border/80 p-5">
+                            <p class="text-[13px] font-bold text-toss-inkFaint">지금 보고 있는 화면</p>
+                            <p id="live-step" class="text-[22px] font-bold mt-1 tracking-[-0.02em]">—</p>
+                            <div id="live-steps" class="flex gap-1.5 mt-3" aria-hidden="true"></div>
+                            <dl class="grid grid-cols-2 gap-3 mt-5 text-[14px]">
+                                <div>
+                                    <dt class="text-toss-inkFaint font-bold text-[13px]">언어</dt>
+                                    <dd id="live-lang" class="font-bold mt-0.5">—</dd>
+                                </div>
+                                <div>
+                                    <dt class="text-toss-inkFaint font-bold text-[13px]">큰 글씨</dt>
+                                    <dd id="live-large" class="font-bold mt-0.5">—</dd>
+                                </div>
+                                <div class="col-span-2">
+                                    <dt class="text-toss-inkFaint font-bold text-[13px]">결과</dt>
+                                    <dd id="live-result" class="font-bold mt-0.5">—</dd>
+                                </div>
+                            </dl>
+                            <p class="text-[13px] font-bold text-toss-inkFaint mt-5">눌러 둔 항목</p>
+                            <ul id="live-items" class="mt-2 flex flex-wrap gap-2"></ul>
+                            <p id="live-updated" class="text-[12px] text-toss-inkFaint font-medium mt-4 tabular-nums"></p>
+                        </div>
+                    </section>
+
+                    <!-- 원격 제어 -->
+                    <section class="bg-white rounded-[28px] p-6 shadow-[0_4px_20px_rgba(25,31,40,0.04)]">
+                        <h2 class="text-[18px] font-bold">원격 제어</h2>
+
+                        <div id="lock-state" class="mt-4 rounded-[20px] p-5 bg-[#E8F8F0] ring-1 ring-inset ring-[#BBE7D0]">
+                            <p id="lock-state-title" class="text-[17px] font-bold text-[#047857]">사용할 수 있어요</p>
+                            <p id="lock-state-desc" class="text-[14px] font-medium text-[#065F46] mt-1 break-keep">방문객이 키오스크를 쓸 수 있는 상태예요.</p>
+                        </div>
+
+                        <button id="btn-lock-toggle" type="button"
+                            class="tactile mt-4 w-full h-16 rounded-[20px] text-[18px] font-bold bg-toss-ink hover:bg-black text-white">
+                            키오스크 잠그기
+                        </button>
+
+                        <div class="mt-6">
+                            <p class="text-[14px] font-bold text-toss-inkSub">자주 쓰는 안내 문구</p>
+                            <p class="text-[13px] text-toss-inkFaint font-medium mt-0.5">누르면 바로 잠기고 이 문구가 보여요.</p>
+                            <div id="preset-list" class="grid grid-cols-2 gap-2 mt-3"></div>
+                        </div>
+
+                        <div class="mt-6">
+                            <label for="custom-message" class="text-[14px] font-bold text-toss-inkSub">직접 입력</label>
+                            <textarea id="custom-message" rows="2" maxlength="200"
+                                class="mt-2 w-full px-4 py-3 rounded-2xl bg-toss-bg text-[16px] font-medium outline-none focus:ring-2 focus:ring-toss-blue resize-none"
+                                placeholder="예: 오후 3시부터 다시 이용할 수 있어요"></textarea>
+                            <div class="flex items-center justify-between gap-3 mt-2">
+                                <span id="custom-count" class="text-[12px] text-toss-inkFaint font-medium tabular-nums">0 / 200</span>
+                                <button id="btn-apply-message" type="button"
+                                    class="tactile h-11 px-5 rounded-xl bg-toss-blue hover:bg-toss-blueHover text-white text-[15px] font-bold disabled:opacity-50 disabled:cursor-not-allowed">
+                                    이 문구로 잠그기
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="mt-6 pt-6 border-t border-toss-border">
+                            <button id="btn-reset" type="button"
+                                class="tactile w-full h-14 rounded-[18px] bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[16px] font-bold">
+                                처음 화면으로 초기화
+                            </button>
+                            <p class="text-[13px] text-toss-inkFaint font-medium mt-2 text-center">진행 중인 화면을 지우고 1단계 첫 화면으로 돌려요.</p>
+                        </div>
+                    </section>
+                </div>
+
+                <!-- 오른쪽: 통계 + 로그 -->
+                <div class="lg:col-span-7 space-y-5">
+                    <section class="bg-white rounded-[28px] p-6 shadow-[0_4px_20px_rgba(25,31,40,0.04)]">
+                        <div class="flex items-end justify-between gap-3">
+                            <div>
+                                <h2 class="text-[18px] font-bold">오늘의 이용</h2>
+                                <p class="text-[13px] text-toss-inkFaint font-medium mt-0.5">결과 화면까지 간 횟수예요.</p>
+                            </div>
+                            <p class="text-right"><span id="stat-total" class="text-[40px] font-bold tracking-[-0.03em] tabular-nums">0</span><span class="text-[16px] font-bold text-toss-inkLight ml-1">건</span></p>
+                        </div>
+                        <div id="stat-results" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-5"></div>
+
+                        <h3 class="text-[15px] font-bold mt-7">언어별 이용</h3>
+                        <div id="stat-langs" class="mt-3 space-y-2.5"></div>
+                    </section>
+
+                    <section class="bg-white rounded-[28px] p-6 shadow-[0_4px_20px_rgba(25,31,40,0.04)]">
+                        <div class="flex items-center justify-between gap-3">
+                            <h2 class="text-[18px] font-bold">최근 이용 기록</h2>
+                            <button id="btn-csv" type="button"
+                                class="tactile h-10 px-4 rounded-xl bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[14px] font-bold inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v12m0 0l-4-4m4 4l4-4M4 20h16"></path></svg>
+                                CSV 내려받기
+                            </button>
+                        </div>
+                        <div class="mt-4 overflow-x-auto">
+                            <table class="w-full text-left text-[14px]">
+                                <thead>
+                                    <tr class="text-[12px] text-toss-inkFaint font-bold border-b border-toss-border">
+                                        <th class="py-2.5 pr-3 font-bold whitespace-nowrap">시간</th>
+                                        <th class="py-2.5 pr-3 font-bold whitespace-nowrap">언어</th>
+                                        <th class="py-2.5 pr-3 font-bold">선택 항목</th>
+                                        <th class="py-2.5 font-bold whitespace-nowrap">결과</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="log-rows"></tbody>
+                            </table>
+                            <p id="log-empty" class="py-10 text-center text-[14px] text-toss-inkFaint font-medium">오늘은 아직 기록이 없어요.</p>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <div id="toast" class="hidden fixed bottom-8 left-1/2 z-50 px-5 h-12 rounded-2xl bg-toss-ink text-white text-[15px] font-bold flex items-center shadow-[0_10px_30px_rgba(25,31,40,0.25)]"></div>
+
+    <script>
+        (function () {
+            'use strict';
+
+            const Sync = window.KioskSync;
+            const cfg = (Sync && Sync.config) || {};
+
+            const LANGS = {
+                ko: { native: '한국어', name: '한국어' },
+                en: { native: 'English', name: '영어' },
+                zh: { native: '中文', name: '중국어' },
+                vi: { native: 'Tiếng Việt', name: '베트남어' },
+                id: { native: 'Bahasa Indonesia', name: '인도네시아어' },
+                hi: { native: 'हिन्दी', name: '힌디어' },
+                tl: { native: 'Tagalog', name: '타갈로그어' },
+                mn: { native: 'Монгол', name: '몽골어' },
+                ru: { native: 'Русский', name: '러시아어' },
+                fr: { native: 'Français', name: '프랑스어' }
+            };
+
+            const STEPS = [
+                { id: 'step1', label: '1단계 · 방문예약 여부' },
+                { id: 'step2', label: '2단계 · 예외 대상자' },
+                { id: 'step3', label: '3단계 · 오늘 업무' },
+                { id: 'result', label: '결과 화면' }
+            ];
+
+            const RESULTS = {
+                reserved: { label: '예약 완료', tone: 'blue' },
+                exempt_doc_ok: { label: '예외 대상자 통과', tone: 'green' },
+                task_ok: { label: '예외 업무 통과', tone: 'green' },
+                consult_ok: { label: '간단한 상담', tone: 'blue' },
+                pre_screen_guide: { label: '사전심사 안내', tone: 'blue' },
+                hikorea_error: { label: '하이코리아 오류', tone: 'amber' },
+                consult_and_error: { label: '복합 안내', tone: 'amber' },
+                need_reservation: { label: '예약 필요', tone: 'red' }
+            };
+            const TONES = {
+                blue: 'bg-toss-blueLight text-toss-blue',
+                green: 'bg-[#E8F8F0] text-[#047857]',
+                amber: 'bg-[#FFF3E0] text-[#C26A00]',
+                red: 'bg-[#FFF0F0] text-[#E11D48]'
+            };
+
+            const PRESETS = [
+                { label: '점심시간', message: '점심시간이에요\n(12:00~13:00)', sub: 'Lunch break (12:00–13:00). Please come back after 1 PM.' },
+                { label: '잠시 점검 중', message: '잠시 점검 중이에요', sub: 'Under maintenance. Please wait a moment.' },
+                { label: '오늘 접수 마감', message: '오늘 번호표 발급이\n마감되었어요', sub: "Today's queue tickets have all been issued." },
+                { label: '직원에게 문의', message: '직원에게 문의해 주세요', sub: 'Please ask a staff member for help.' }
+            ];
+
+            const ONLINE_GRACE_MS = 50000;
+
+            const $ = (id) => document.getElementById(id);
+            const escapeHtml = (value) => String(value == null ? '' : value)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+            const asArray = (value) => (Array.isArray(value) ? value : (value && typeof value === 'object' ? Object.values(value) : []));
+
+            let backend = null;
+            let status = null;
+            let live = null;
+            let control = {};
+            let logs = [];
+            let seenLogKeys = new Set();
+            let todayKey = '';
+            let unsubscribeLogs = null;
+
+            /* ---------------- 공통 UI ---------------- */
+            let toastTimer = null;
+            function toast(message) {
+                const el = $('toast');
+                el.textContent = message;
+                el.classList.remove('hidden', 'toast-in');
+                void el.offsetWidth;
+                el.classList.add('toast-in');
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => el.classList.add('hidden'), 2200);
+            }
+
+            function showError(message) {
+                const el = $('error-banner');
+                el.textContent = message;
+                el.classList.remove('hidden');
+            }
+
+            const timeFormatter = (opts) => new Intl.DateTimeFormat('ko-KR', Object.assign({ timeZone: cfg.timeZone || 'Asia/Seoul', hour12: false }, opts));
+            const fmtTime = (ts) => timeFormatter({ hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date(ts));
+
+            function relative(ms) {
+                const sec = Math.max(0, Math.round(ms / 1000));
+                if (sec < 5) return '방금';
+                if (sec < 60) return `${sec}초 전`;
+                const min = Math.round(sec / 60);
+                if (min < 60) return `${min}분 전`;
+                return `${Math.round(min / 60)}시간 전`;
+            }
+
+            /* ---------------- 로그인 ---------------- */
+            function setupGate() {
+                const usesAuth = Sync.usesFirebaseAuth;
+                if (usesAuth) {
+                    $('gate-hint').textContent = '관리자 계정 비밀번호를 입력해 주세요.';
+                    $('gate-label').textContent = '관리자 비밀번호';
+                    $('gate-input').setAttribute('inputmode', 'text');
+                    $('gate-input').placeholder = '비밀번호';
+                    $('gate-input').classList.remove('tracking-[0.2em]');
+                }
+
+                $('gate-form').addEventListener('submit', async (event) => {
+                    event.preventDefault();
+                    const input = $('gate-input');
+                    const error = $('gate-error');
+                    const button = $('gate-submit');
+                    error.classList.add('hidden');
+                    button.disabled = true;
+                    try {
+                        const ok = await Sync.signInAdmin(input.value);
+                        if (ok) {
+                            input.value = '';
+                            openDashboard();
+                        } else {
+                            error.textContent = usesAuth ? '비밀번호가 맞지 않아요.' : 'PIN이 맞지 않아요.';
+                            error.classList.remove('hidden');
+                            input.select();
+                        }
+                    } catch (err) {
+                        const tooMany = err && err.code === 'auth/too-many-requests';
+                        error.textContent = tooMany
+                            ? '시도 횟수가 너무 많아요. 잠시 뒤 다시 해 주세요.'
+                            : '로그인하지 못했어요. 인터넷 연결과 Firebase 설정을 확인해 주세요.';
+                        error.classList.remove('hidden');
+                        console.warn('[관리자] 로그인 오류', err);
+                    } finally {
+                        button.disabled = false;
+                    }
+                });
+
+                $('btn-logout').addEventListener('click', async () => {
+                    await Sync.signOutAdmin();
+                    location.reload();
+                });
+            }
+
+            /* ---------------- 대시보드 ---------------- */
+            let dashboardOpened = false;
+            async function openDashboard() {
+                if (dashboardOpened) return;
+                dashboardOpened = true;
+                $('gate').classList.add('hidden');
+                $('app').classList.remove('hidden');
+
+                renderPresets();
+                wireControls();
+                renderAll();
+
+                try {
+                    backend = await Sync.ready;
+                } catch (error) {
+                    setModeBadge('error');
+                    showError('Firebase에 연결하지 못했어요. firebase-config.js의 값(특히 databaseURL)과 인터넷 연결을 확인해 주세요.');
+                    return;
+                }
+
+                setModeBadge(backend.mode === 'demo' ? 'demo' : 'connecting');
+                if (backend.mode === 'demo') $('demo-banner').classList.remove('hidden');
+
+                backend.onConnected((connected) => {
+                    if (backend.mode === 'firebase') setModeBadge(connected ? 'live' : 'offline');
+                });
+
+                const readError = () => showError('데이터를 읽을 권한이 없어요. Firebase 보안 규칙과 관리자 계정 설정을 확인해 주세요. (README의 보안 규칙 참고)');
+                backend.subscribe(Sync.paths.status, (value) => { status = value; renderPresence(); }, readError);
+                backend.subscribe(Sync.paths.live, (value) => { live = value; renderLive(); }, readError);
+                backend.subscribe(Sync.paths.control, (value) => { control = value || {}; renderControl(); }, readError);
+                subscribeToday();
+
+                setInterval(() => {
+                    renderPresence();
+                    if (Sync.dateKey(backend.serverNow()) !== todayKey) subscribeToday();
+                }, 1000);
+            }
+
+            function subscribeToday() {
+                if (unsubscribeLogs) unsubscribeLogs();
+                todayKey = Sync.dateKey(backend.serverNow());
+                $('today-label').textContent = todayKey;
+                logs = [];
+                seenLogKeys = new Set();
+                let firstLoad = true;
+                unsubscribeLogs = backend.subscribe(Sync.paths.logs(todayKey), (value) => {
+                    const entries = Object.entries(value || {}).map(([key, row]) => Object.assign({ key }, row || {}));
+                    entries.sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+                    const fresh = firstLoad ? new Set() : new Set(entries.filter((row) => !seenLogKeys.has(row.key)).map((row) => row.key));
+                    entries.forEach((row) => seenLogKeys.add(row.key));
+                    firstLoad = false;
+                    logs = entries;
+                    renderStats();
+                    renderLogs(fresh);
+                });
+            }
+
+            function setModeBadge(state) {
+                const map = {
+                    demo: ['bg-[#FFF3E0] text-[#C26A00]', 'bg-[#D97706]', '데모 모드'],
+                    connecting: ['bg-white text-toss-inkLight', 'bg-toss-inkFaint', '연결 중'],
+                    live: ['bg-[#E8F8F0] text-[#047857]', 'bg-[#10B981]', '실시간 연결됨'],
+                    offline: ['bg-[#FFF0F0] text-[#E11D48]', 'bg-[#E11D48]', '연결 끊김'],
+                    error: ['bg-[#FFF0F0] text-[#E11D48]', 'bg-[#E11D48]', '설정 확인 필요']
+                };
+                const [cls, dot, text] = map[state] || map.connecting;
+                const badge = $('mode-badge');
+                badge.className = `inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[13px] font-bold ${cls}`;
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full ${dot}"></span><span>${text}</span>`;
+            }
+
+            function isKioskOnline() {
+                if (!status || status.online !== true || !backend) return false;
+                return backend.serverNow() - (Number(status.lastSeen) || 0) < ONLINE_GRACE_MS;
+            }
+
+            function renderPresence() {
+                const badge = $('presence-badge');
+                const detail = $('presence-detail');
+                if (!status) {
+                    badge.className = 'inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[13px] font-bold bg-toss-bg text-toss-inkLight';
+                    badge.innerHTML = '<span class="w-2 h-2 rounded-full bg-toss-inkFaint"></span><span>기록 없음</span>';
+                    detail.textContent = '키오스크가 아직 한 번도 접속하지 않았어요';
+                    return;
+                }
+                const online = isKioskOnline();
+                badge.className = `inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[13px] font-bold ${online ? 'bg-[#E8F8F0] text-[#047857]' : 'bg-[#FFF0F0] text-[#E11D48]'}`;
+                badge.innerHTML = `<span class="w-2 h-2 rounded-full ${online ? 'bg-[#10B981]' : 'bg-[#E11D48]'}"></span><span>${online ? '온라인' : '오프라인'}</span>`;
+                const lastSeen = Number(status.lastSeen) || 0;
+                detail.textContent = lastSeen
+                    ? `마지막 응답 ${relative(backend.serverNow() - lastSeen)} · ${fmtTime(lastSeen)}`
+                    : '응답 시각 정보가 없어요';
+            }
+
+            function renderLive() {
+                const stepIndex = live ? STEPS.findIndex((s) => s.id === live.step) : -1;
+                $('live-step').textContent = stepIndex >= 0 ? STEPS[stepIndex].label : '—';
+                $('live-steps').innerHTML = STEPS.map((s, i) => `
+                    <span class="h-1.5 flex-1 rounded-full ${i <= stepIndex ? 'bg-toss-blue' : 'bg-toss-border'}"></span>
+                `).join('');
+
+                const lang = live && LANGS[live.lang];
+                $('live-lang').textContent = lang ? `${lang.native}${live.lang !== 'ko' ? ` (${lang.name})` : ''}` : '—';
+                $('live-large').textContent = live ? (live.largeText ? '켜짐' : '꺼짐') : '—';
+
+                const result = live && live.step === 'result' ? RESULTS[live.resultType] : null;
+                $('live-result').innerHTML = result
+                    ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-bold ${TONES[result.tone]}">${escapeHtml(result.label)}</span>`
+                    : '<span class="text-toss-inkFaint font-medium">아직 결과 전</span>';
+
+                const items = asArray(live && live.items);
+                $('live-items').innerHTML = items.length
+                    ? items.map((label) => `<li class="px-3 py-1.5 rounded-xl bg-white ring-1 ring-inset ring-toss-border text-[14px] font-bold text-toss-inkSub break-keep">${escapeHtml(label)}</li>`).join('')
+                    : '<li class="text-[14px] text-toss-inkFaint font-medium">없음</li>';
+
+                const updatedAt = Number(live && live.updatedAt) || 0;
+                $('live-updated').textContent = updatedAt ? `${fmtTime(updatedAt)} 갱신` : '';
+            }
+
+            function renderControl() {
+                const locked = control.locked === true;
+                const message = String(control.message || '').trim() || cfg.defaultLockMessage || '잠시 이용할 수 없어요';
+                const state = $('lock-state');
+                const toggle = $('btn-lock-toggle');
+                if (locked) {
+                    state.className = 'mt-4 rounded-[20px] p-5 bg-[#FFF0F0] ring-1 ring-inset ring-[#FBCFD7]';
+                    $('lock-state-title').className = 'text-[17px] font-bold text-[#BE123C]';
+                    $('lock-state-title').textContent = '잠겨 있어요';
+                    $('lock-state-desc').className = 'text-[14px] font-medium text-[#9F1239] mt-1 break-keep whitespace-pre-line';
+                    $('lock-state-desc').textContent = `키오스크에 보이는 문구: ${message}`;
+                    toggle.className = 'tactile mt-4 w-full h-16 rounded-[20px] text-[18px] font-bold bg-toss-blue hover:bg-toss-blueHover text-white shadow-[0_6px_18px_rgba(49,130,246,0.28)]';
+                    toggle.textContent = '잠금 풀기';
+                    $('btn-apply-message').textContent = '문구 바꾸기';
+                } else {
+                    state.className = 'mt-4 rounded-[20px] p-5 bg-[#E8F8F0] ring-1 ring-inset ring-[#BBE7D0]';
+                    $('lock-state-title').className = 'text-[17px] font-bold text-[#047857]';
+                    $('lock-state-title').textContent = '사용할 수 있어요';
+                    $('lock-state-desc').className = 'text-[14px] font-medium text-[#065F46] mt-1 break-keep';
+                    $('lock-state-desc').textContent = '방문객이 키오스크를 쓸 수 있는 상태예요.';
+                    toggle.className = 'tactile mt-4 w-full h-16 rounded-[20px] text-[18px] font-bold bg-toss-ink hover:bg-black text-white';
+                    toggle.textContent = '키오스크 잠그기';
+                    $('btn-apply-message').textContent = '이 문구로 잠그기';
+                }
+                document.querySelectorAll('[data-preset]').forEach((btn) => {
+                    const preset = PRESETS[Number(btn.dataset.preset)];
+                    const active = locked && preset.message === control.message;
+                    btn.classList.toggle('ring-2', active);
+                    btn.classList.toggle('ring-toss-blue', active);
+                    btn.classList.toggle('bg-toss-blueLight', active);
+                    btn.classList.toggle('bg-toss-bg', !active);
+                });
+            }
+
+            function renderPresets() {
+                $('preset-list').innerHTML = PRESETS.map((preset, i) => `
+                    <button type="button" data-preset="${i}"
+                        class="tactile min-h-[64px] px-4 py-3 rounded-2xl bg-toss-bg hover:bg-[#E5E8EB] ring-inset text-left">
+                        <span class="block text-[15px] font-bold text-toss-ink">${escapeHtml(preset.label)}</span>
+                        <span class="block text-[12px] font-medium text-toss-inkFaint mt-0.5 truncate">${escapeHtml(preset.message.replace(/\n/g, ' '))}</span>
+                    </button>
+                `).join('');
+            }
+
+            /* ---------------- 원격 제어 동작 ---------------- */
+            async function writeControl(patch, doneMessage) {
+                if (!backend) return;
+                try {
+                    await backend.update(Sync.paths.control, Object.assign({ updatedAt: backend.timestamp() }, patch));
+                    if (doneMessage) toast(doneMessage);
+                } catch (error) {
+                    console.warn('[관리자] 원격 제어 실패', error);
+                    toast('보내지 못했어요. 권한이나 연결을 확인해 주세요.');
+                }
+            }
+
+            function wireControls() {
+                $('btn-lock-toggle').addEventListener('click', () => {
+                    if (control.locked === true) {
+                        writeControl({ locked: false }, '잠금을 풀었어요');
+                    } else {
+                        const typed = $('custom-message').value.trim();
+                        writeControl({
+                            locked: true,
+                            message: typed || cfg.defaultLockMessage || '잠시 이용할 수 없어요',
+                            subMessage: cfg.defaultLockSubMessage || ''
+                        }, '키오스크를 잠갔어요');
+                    }
+                });
+
+                $('preset-list').addEventListener('click', (event) => {
+                    const btn = event.target.closest('[data-preset]');
+                    if (!btn) return;
+                    const preset = PRESETS[Number(btn.dataset.preset)];
+                    writeControl({ locked: true, message: preset.message, subMessage: preset.sub }, `‘${preset.label}’ 문구로 잠갔어요`);
+                });
+
+                const textarea = $('custom-message');
+                const syncCount = () => {
+                    $('custom-count').textContent = `${textarea.value.length} / 200`;
+                    $('btn-apply-message').disabled = textarea.value.trim().length === 0;
+                };
+                textarea.addEventListener('input', syncCount);
+                syncCount();
+
+                $('btn-apply-message').addEventListener('click', () => {
+                    const message = textarea.value.trim();
+                    if (!message) return;
+                    const wasLocked = control.locked === true;
+                    writeControl({ locked: true, message, subMessage: cfg.defaultLockSubMessage || '' },
+                        wasLocked ? '문구를 바꿨어요' : '이 문구로 잠갔어요');
+                });
+
+                let resetArmed = false;
+                let resetTimer = null;
+                $('btn-reset').addEventListener('click', () => {
+                    const btn = $('btn-reset');
+                    if (!resetArmed) {
+                        resetArmed = true;
+                        btn.textContent = '한 번 더 누르면 초기화해요';
+                        btn.classList.add('ring-2', 'ring-inset', 'ring-toss-blue', 'text-toss-blue');
+                        resetTimer = setTimeout(disarm, 3000);
+                        return;
+                    }
+                    disarm();
+                    writeControl({ resetAt: backend ? backend.serverNow() : Date.now() }, '처음 화면으로 돌렸어요');
+                });
+                function disarm() {
+                    clearTimeout(resetTimer);
+                    resetArmed = false;
+                    const btn = $('btn-reset');
+                    btn.textContent = '처음 화면으로 초기화';
+                    btn.classList.remove('ring-2', 'ring-inset', 'ring-toss-blue', 'text-toss-blue');
+                }
+
+                $('btn-csv').addEventListener('click', downloadCsv);
+            }
+
+            /* ---------------- 통계 · 기록 ---------------- */
+            function renderStats() {
+                $('stat-total').textContent = logs.length.toLocaleString('ko-KR');
+
+                const byResult = {};
+                logs.forEach((row) => { byResult[row.resultType] = (byResult[row.resultType] || 0) + 1; });
+                $('stat-results').innerHTML = Object.entries(RESULTS).map(([key, info]) => `
+                    <div class="rounded-2xl bg-toss-surface ring-1 ring-inset ring-toss-border/70 px-4 py-3">
+                        <p class="text-[13px] font-bold text-toss-inkLight break-keep">${escapeHtml(info.label)}</p>
+                        <p class="text-[24px] font-bold mt-0.5 tabular-nums ${byResult[key] ? 'text-toss-ink' : 'text-toss-inkFaint'}">${byResult[key] || 0}</p>
+                    </div>
+                `).join('');
+
+                const byLang = {};
+                logs.forEach((row) => { byLang[row.lang] = (byLang[row.lang] || 0) + 1; });
+                const total = logs.length;
+                const langRows = Object.entries(byLang).sort((a, b) => b[1] - a[1]);
+                $('stat-langs').innerHTML = langRows.length ? langRows.map(([code, count]) => {
+                    const pct = total ? Math.round((count / total) * 1000) / 10 : 0;
+                    const info = LANGS[code] || { native: code, name: code };
+                    return `
+                        <div class="flex items-center gap-3">
+                            <span class="w-28 shrink-0 text-[14px] font-bold text-toss-inkSub truncate">${escapeHtml(info.name)}</span>
+                            <span class="flex-1 h-2.5 rounded-full bg-toss-bg overflow-hidden"><span class="bar-fill block h-full rounded-full bg-toss-blue" style="width:${pct}%"></span></span>
+                            <span class="w-24 shrink-0 text-right text-[13px] font-bold text-toss-inkLight tabular-nums">${count}건 · ${pct}%</span>
+                        </div>
+                    `;
+                }).join('') : '<p class="text-[14px] text-toss-inkFaint font-medium">아직 기록이 없어요.</p>';
+
+                $('btn-csv').disabled = logs.length === 0;
+            }
+
+            function renderLogs(fresh) {
+                const rows = logs.slice(0, 100);
+                $('log-empty').classList.toggle('hidden', rows.length > 0);
+                $('log-rows').innerHTML = rows.map((row) => {
+                    const result = RESULTS[row.resultType] || { label: row.resultType || '—', tone: 'blue' };
+                    const lang = LANGS[row.lang] || { name: row.lang || '—' };
+                    const items = asArray(row.items);
+                    const ts = Number(row.timestamp) || 0;
+                    return `
+                        <tr class="border-b border-toss-border/70 align-top ${fresh && fresh.has(row.key) ? 'row-new' : ''}">
+                            <td class="py-3 pr-3 font-bold tabular-nums whitespace-nowrap">${ts ? fmtTime(ts) : '—'}</td>
+                            <td class="py-3 pr-3 font-medium whitespace-nowrap">${escapeHtml(lang.name)}</td>
+                            <td class="py-3 pr-3 font-medium text-toss-inkSub break-keep">${items.length ? items.map(escapeHtml).join(', ') : '<span class="text-toss-inkFaint">—</span>'}</td>
+                            <td class="py-3 whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[12px] font-bold ${TONES[result.tone] || TONES.blue}">${escapeHtml(result.label)}</span></td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+
+            function csvCell(value) {
+                let text = String(value == null ? '' : value);
+                if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`; // 엑셀 수식 실행 방지
+                return `"${text.replace(/"/g, '""')}"`;
+            }
+
+            function downloadCsv() {
+                if (logs.length === 0) return;
+                const fullTime = timeFormatter({ year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                const header = ['시각', '언어', '결과', '결과 코드', '선택 항목', '큰 글씨'];
+                const lines = [...logs].reverse().map((row) => {
+                    const ts = Number(row.timestamp) || 0;
+                    return [
+                        ts ? fullTime.format(new Date(ts)) : '',
+                        (LANGS[row.lang] || { name: row.lang }).name,
+                        (RESULTS[row.resultType] || { label: row.resultType }).label,
+                        row.resultType,
+                        asArray(row.items).join(' / '),
+                        row.largeText ? '켜짐' : '꺼짐'
+                    ].map(csvCell).join(',');
+                });
+                const csv = '\uFEFF' + [header.map(csvCell).join(','), ...lines].join('\r\n');
+                const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `kiosk-${Sync.kioskId}-${todayKey}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }
+
+            function renderAll() {
+                renderPresence();
+                renderLive();
+                renderControl();
+                renderStats();
+                renderLogs(null);
+            }
+
+            /* ---------------- 시작 ---------------- */
+            async function init() {
+                if (!Sync) {
+                    $('gate-error').textContent = 'kiosk-sync.js를 불러오지 못했어요. 파일이 함께 올라갔는지 확인해 주세요.';
+                    $('gate-error').classList.remove('hidden');
+                    $('gate-submit').disabled = true;
+                    return;
+                }
+                setupGate();
+                try {
+                    if (await Sync.restoreAdminSession()) {
+                        openDashboard();
+                        return;
+                    }
+                } catch (error) {
+                    console.warn('[관리자] 세션 확인 실패', error);
+                }
+                $('gate-input').focus();
+            }
+
+            init();
+        })();
+    </script>
+</body>
+</html>
