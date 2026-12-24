@@ -1,0 +1,3164 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>방문예약 예외 확인 키오스크</title>
+
+    <!-- 아이패드 '홈 화면에 추가' 시 전체 화면 실행 -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="방문예약 키오스크">
+
+    <!-- 실시간 연동 설정 및 동기화 모듈 (불러오지 못해도 키오스크는 그대로 동작) -->
+    <script src="firebase-config.js"></script>
+    <script src="kiosk-sync.js"></script>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Pretendard Variable Font -->
+    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: [
+                            '"Pretendard Variable"',
+                            'Pretendard',
+                            '-apple-system',
+                            'BlinkMacSystemFont',
+                            '"Apple SD Gothic Neo"',
+                            'sans-serif'
+                        ],
+                    },
+                    colors: {
+                        toss: {
+                            blue: '#3182F6',
+                            blueHover: '#1B64DA',
+                            blueLight: '#E8F3FF',
+                            bg: '#F2F4F6',
+                            surface: '#F9FAFB',
+                            border: '#E5E8EB',
+                            ink: '#191F28',
+                            inkSub: '#333D4B',
+                            inkMuted: '#4E5968',
+                            inkLight: '#6B7684',
+                            inkFaint: '#8B95A1',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* 아이패드 키오스크 터치 최적화 및 폰트 렌더링 */
+        html {
+            background-color: #F2F4F6;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+
+        body {
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: manipulation;
+            letter-spacing: -0.02em;
+            overflow-x: hidden;
+        }
+
+        /* 큰 글씨 모드 (고령자 및 저시력자 배려) */
+        html.large-text {
+            font-size: 115%;
+        }
+
+        /* 터치 눌림 피드백 (아이패드 탭 감각 강화) */
+        .tactile {
+            transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1),
+                        background-color 0.16s ease,
+                        box-shadow 0.16s ease,
+                        color 0.16s ease,
+                        border-color 0.16s ease;
+        }
+        .tactile:active:not(:disabled) {
+            transform: scale(0.975);
+        }
+
+        /* 단계 전환 부드러운 슬라이드-페이드 애니메이션 */
+        @keyframes stepEnter {
+            0% { opacity: 0; transform: translateY(14px); }
+            100% { opacity: 1; transform: translateY(0); }
+        }
+        .step-enter {
+            animation: stepEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        /* 체크 아이콘 팝 애니메이션 */
+        @keyframes checkPop {
+            0% { transform: scale(0.78); }
+            55% { transform: scale(1.12); }
+            100% { transform: scale(1); }
+        }
+        .check-pop {
+            animation: checkPop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* 진행률 바 부드러운 너비 전환 */
+        .progress-fill {
+            transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+
+        /* 원격 잠금 오버레이 */
+        @keyframes lockFade {
+            0% { opacity: 0; }
+            100% { opacity: 1; }
+        }
+        #lock-overlay.is-visible {
+            animation: lockFade 0.22s ease-out forwards;
+        }
+        html.kiosk-locked,
+        html.kiosk-locked body {
+            overflow: hidden;
+        }
+    </style>
+</head>
+<body class="bg-toss-bg text-toss-ink min-h-screen flex flex-col font-sans">
+
+    <!-- 상단 고정 바 (버튼 터치 영역 최소 44~48px 확보) -->
+    <header class="sticky top-0 z-30 bg-toss-bg/90 backdrop-blur-xl">
+        <div class="max-w-5xl mx-auto px-4 sm:px-8 h-[72px] sm:h-[82px] flex items-center justify-between gap-2 sm:gap-4">
+            <!-- 좌측: 첫 화면은 안내 배지, 2·3단계 및 결과는 큰 이전 버튼 -->
+            <div id="header-left" class="flex items-center gap-2.5 min-w-0 shrink-0">
+                <!-- JS로 동적 렌더링 -->
+            </div>
+
+            <!-- 우측: 큰 글씨 + 언어 전환 (모두 터치하기 쉬운 44px+ 크기) -->
+            <div class="flex items-center gap-2 shrink-0">
+                <button id="btn-large-text" type="button" onclick="toggleLargeText()"
+                    class="tactile h-11 sm:h-12 px-3.5 sm:px-4 rounded-2xl bg-white text-toss-inkSub text-[14px] sm:text-[15px] font-bold shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex items-center gap-1.5">
+                    <span>가+</span>
+                    <span id="label-large-text" class="hidden sm:inline">큰 글씨</span>
+                </button>
+
+                <!-- 언어 전환 버튼 (10개 언어 모달 열기) -->
+                <button id="btn-lang-trigger" type="button" onclick="openLanguageModal()"
+                    aria-haspopup="dialog" aria-controls="lang-modal"
+                    class="tactile h-11 sm:h-12 px-3.5 sm:px-4 rounded-2xl bg-white text-toss-ink text-[14px] sm:text-[15px] font-bold shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex items-center gap-2">
+                    <svg class="w-5 h-5 text-toss-blue shrink-0" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9 9 0 100-18 9 9 0 000 18z"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 014 9 14.5 14.5 0 01-4 9 14.5 14.5 0 01-4-9 14.5 14.5 0 014-9z"></path>
+                    </svg>
+                    <span id="current-lang-label">한국어</span>
+                    <svg class="w-4 h-4 text-toss-inkFaint shrink-0" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+                    </svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- 얇은 단계 진행률 바 (1/3 -> 2/3 -> 3/3) -->
+        <div id="progress-track" class="w-full h-1 bg-[#E5E8EB]/80">
+            <div id="progress-bar" class="progress-fill h-full bg-toss-blue" style="width: 33.33%;"></div>
+        </div>
+    </header>
+
+    <!-- 메인 단계별 콘텐츠 영역 -->
+    <main id="app-main" class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-8 pt-6 sm:pt-10 pb-36 sm:pb-40 flex flex-col">
+        <!-- JS로 현재 단계 화면 렌더링 -->
+    </main>
+
+    <!-- 하단 고정 액션 바 (크고 명확한 64~68px 높이 버튼) -->
+    <footer id="app-footer" class="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xl border-t border-toss-border/90 hidden">
+        <div id="footer-inner" class="max-w-5xl mx-auto px-4 sm:px-8 py-4 sm:py-5">
+            <!-- JS로 현재 단계 버튼 구성 렌더링 -->
+        </div>
+    </footer>
+
+    <!-- 10개 언어 선택 모달 (아이패드 터치 최적화 2열 균형 그리드) -->
+    <div id="lang-modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="lang-modal-title">
+        <div class="absolute inset-0 bg-[#191F28]/45 backdrop-blur-sm" onclick="closeLanguageModal()"></div>
+        <div class="relative w-full max-w-2xl bg-white rounded-[32px] p-6 sm:p-8 shadow-[0_24px_60px_rgba(25,31,40,0.22)] step-enter">
+            <div class="flex items-center justify-between gap-4 mb-5 sm:mb-6">
+                <div>
+                    <h2 id="lang-modal-title" class="text-[22px] sm:text-[26px] font-bold text-toss-ink tracking-[-0.025em]">언어를 선택해 주세요</h2>
+                    <p class="text-[14px] sm:text-[15px] text-toss-inkFaint font-medium mt-0.5">Select your language</p>
+                </div>
+                <button type="button" onclick="closeLanguageModal()" id="lang-modal-close-btn"
+                    class="tactile h-11 px-4 rounded-2xl bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[15px] font-bold shrink-0 cursor-pointer">
+                    닫기
+                </button>
+            </div>
+            <div id="lang-modal-grid" class="grid grid-cols-2 gap-3 max-h-[68vh] overflow-y-auto pr-0.5">
+                <!-- JS로 10개 언어 버튼 렌더링 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- 관리자 원격 잠금 오버레이 (모든 터치 차단) -->
+    <div id="lock-overlay" class="fixed inset-0 z-[100] hidden bg-toss-bg" role="alertdialog" aria-modal="true" aria-labelledby="lock-message" aria-describedby="lock-sub-message">
+        <div class="h-full w-full flex items-center justify-center px-6 sm:px-10 py-10">
+            <div class="w-full max-w-2xl bg-white rounded-[36px] px-8 sm:px-14 py-12 sm:py-16 text-center shadow-[0_12px_40px_rgba(25,31,40,0.08)]">
+                <div class="w-20 h-20 mx-auto rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center mb-8">
+                    <svg class="w-10 h-10" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"></path>
+                    </svg>
+                </div>
+                <h1 id="lock-message" class="text-[32px] sm:text-[44px] font-bold text-toss-ink leading-[1.28] tracking-[-0.03em] break-keep whitespace-pre-line"></h1>
+                <p id="lock-sub-message" class="text-[18px] sm:text-[21px] text-toss-inkLight font-medium mt-4 leading-relaxed break-keep whitespace-pre-line"></p>
+                <p id="lock-clock" class="mt-10 inline-flex items-center h-11 px-5 rounded-full bg-toss-bg text-toss-inkMuted text-[16px] sm:text-[17px] font-bold tabular-nums"></p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 지원 언어 목록 (총 10개 언어: 한국어, 영어, 중국어, 베트남어, 인도네시아어, 힌디어, 타갈로그어, 몽골어, 러시아어, 프랑스어)
+         */
+        const SUPPORTED_LANGUAGES = [
+            { code: 'ko', native: '한국어', sub: 'Korean' },
+            { code: 'en', native: 'English', sub: '영어' },
+            { code: 'zh', native: '中文', sub: '중국어' },
+            { code: 'vi', native: 'Tiếng Việt', sub: '베트남어' },
+            { code: 'id', native: 'Bahasa Indonesia', sub: '인도네시아어' },
+            { code: 'hi', native: 'हिन्दी', sub: '힌디어' },
+            { code: 'tl', native: 'Tagalog', sub: '타갈로그어' },
+            { code: 'mn', native: 'Монгол', sub: '몽골어' },
+            { code: 'ru', native: 'Русский', sub: '러시아어' },
+            { code: 'fr', native: 'Français', sub: '프랑스어' }
+        ];
+
+        /**
+         * 다국어 UI 문구 (총 10개 언어 지원)
+         */
+        const UI_TEXT = {
+            ko: {
+                topLabel: "방문예약 확인",
+                backBtn: "이전",
+                largeText: "큰 글씨",
+                langModalTitle: "언어를 선택해 주세요",
+                langModalClose: "닫기",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "선택 지우기",
+
+                // 1단계: 예약 유무 확인
+                s1Title: "방문예약을 하고 오셨나요?",
+                s1Sub: "하이코리아에서 미리 예약했는지 먼저 선택해 주세요.",
+                s1YesTitle: "네, 예약했어요",
+                s1YesDesc: "예약 확인증이나 문자를 가지고 있어요",
+                s1NoTitle: "아니요, 예약 안 했어요",
+                s1NoDesc: "예약 없이 접수할 수 있는지 확인할게요",
+                s1ErrorTitle: "하이코리아 방문예약 오류가 있었나요?",
+                s1ErrorDesc: "예약 면제는 아니지만 창구에서 2차로 확인해요",
+
+                // 2단계: 예외 대상자 확인
+                s2Title: "예외 대상자에 해당하시나요?",
+                s2Sub: "아래에 해당하면 증빙 서류를 내고 바로 접수할 수 있어요.",
+                s2Badge: "증빙 서류 필요",
+                s2NoneBtn: "해당 없어요",
+
+                // 3단계: 예외 업무 확인
+                s3Title: "오늘 어떤 업무를 보러 오셨나요?",
+                s3Sub: "해당하는 업무가 있다면 모두 눌러주세요.",
+                s3NoneBtn: "해당 없어요",
+
+                // 공통 버튼
+                confirmIdle: "선택 완료",
+                confirmCount: (n) => `${n}개 선택 완료`,
+                tempBadge: "한시적 예외",
+                docBadge: "증빙 서류 필요",
+                btnRetry: "다시 선택",
+                btnHome: "처음으로",
+                countdown: (sec) => `${sec}초 뒤 처음 화면으로 돌아가요`,
+
+                // 결과: 1차에서 예약했다고 답한 경우
+                resReservedTitle: "예약 시간에 맞춰\n바로 접수할 수 있어요",
+                resReservedDesc: "예약 확인증(또는 문자)과 준비한 서류를 챙겨 번호표 발급기에서 대기표를 뽑아주세요.",
+                resReservedTipTitle: "창구 방문 전 확인해 주세요",
+                resReservedTips: [
+                    "예약하신 시간대를 확인해 주세요.",
+                    "여권 또는 외국인등록증(신분증)을 준비해 주세요.",
+                    "업무별 신청서와 구비서류를 지참해 주세요."
+                ],
+
+                // 결과: 2차(예외 대상자) / 3차(예외 업무) 통과
+                resOkTitle: "방문예약 없이\n바로 접수할 수 있어요",
+                resOkDesc: "번호표 발급기에서 대기표를 뽑아 창구로 오시면 돼요.",
+                resOkMixedErrorTitle: "접수 가능 업무와\n창구 확인 항목이 있어요",
+                resOkMixedErrorDesc: "예외 업무는 번호표를 뽑아 접수하시고, 예약 오류 건은 창구에서 2차로 확인받아 주세요.",
+                docWarningTitle: "증빙 서류를 꼭 챙겨주세요",
+                docWarningDesc: "창구에서 해당 대상자임을 확인할 수 있는 증빙 서류를 함께 제출해 주세요.",
+                selectedListTitle: "선택한 항목",
+
+                // 결과: 간단한 상담 (현장 당일 만료 번호표)
+                resConsultBadge: "당일 만료 번호표",
+                resConsultTitle: "간단한 상담은\n당일 만료 번호표를 받을 수 있어요",
+                resConsultDesc: "현장에서 당일 만료 번호표를 받아 순서대로 상담받아 주세요.",
+                resConsultNoteTitle: "참고해 주세요",
+                resConsultNoteDesc: "상담 외 민원 접수(연장·변경·등록 등)는 방문예약이나 예외 대상 확인이 별도로 필요할 수 있어요.",
+
+                // 결과: 투자이민 사전심사 (자원봉사자·사회복무요원 안내)
+                resPreScreenBadge: "현장 안내",
+                resPreScreenTitle: "자원봉사자 및 사회복무요원의\n안내를 받아주세요",
+                resPreScreenDesc: "투자이민 사전심사는 현장에 있는 자원봉사자나 사회복무요원에게 말씀하시면 안내해 드려요.",
+                resPreScreenNoteTitle: "이용 안내",
+                resPreScreenNoteDesc: "이 화면을 현장 자원봉사자 또는 사회복무요원에게 보여주시면 빠르게 안내받을 수 있어요.",
+
+                // 결과: 하이코리아 방문예약 오류 (예약 면제 아님 · 창구 2차 확인)
+                resErrorBadge: "예약 면제 아님 · 창구 2차 확인",
+                resErrorTitle: "예약 면제는 아니지만\n창구에서 2차로 확인할 예정이에요",
+                resErrorDesc: "하이코리아 방문예약 오류는 면제 대상이 아니에요. 창구에서 오류 내용을 확인한 뒤 진행 여부를 안내해 드려요.",
+                resErrorTipTitle: "창구 확인 전 준비해 주세요",
+                resErrorTips: [
+                    "오류 화면 캡처나 사진이 있다면 보여주세요.",
+                    "여권 또는 외국인등록증(신분증)을 준비해 주세요.",
+                    "예약 시 사용한 계정과 입력 정보를 확인해 주세요."
+                ],
+
+                // 결과: 현장 안내·상담·오류 항목 동시 선택
+                resMixedTitle: "선택하신 항목별로\n안내해 드릴게요",
+                resMixedDesc: "아래 기준에 따라 현장에서 안내받아 주세요.",
+                inlinePreScreenTitle: "투자이민 사전심사 · 현장 안내",
+                inlinePreScreenDesc: "현장에 있는 자원봉사자 및 사회복무요원의 안내를 받아주세요.",
+                inlineConsultTitle: "간단한 상담 · 당일 만료 번호표",
+                inlineConsultDesc: "현장에서 당일 만료 번호표를 발급받아 상담받을 수 있어요.",
+                inlineErrorTitle: "하이코리아 방문예약 오류 · 예약 면제 아님",
+                inlineErrorDesc: "면제 대상은 아니며, 창구에서 오류 화면 등을 2차로 확인해요.",
+
+                // 결과: 해당 사항 없음 (하이코리아 예약 안내 + 관련 법령)
+                resNoneTitle: "미리 방문예약을 하고\n오셔야 하는 업무예요",
+                resNoneDesc: "예외 대상 및 업무에 해당하지 않아 당일 접수가 어려워요. 하이코리아에서 사전 예약 후 방문해 주세요.",
+                hikoreaBoxTitle: "하이코리아(HiKorea) 방문예약",
+                hikoreaBoxDesc: "hikorea.go.kr 접속 → 로그인 → 방문예약 신청",
+                hikoreaBtn: "하이코리아 열기",
+                callCenterLabel: "외국인종합안내센터 1345",
+                lawSectionTitle: "관련 법령 참고하기",
+                lawSectionHint: "항목을 누르면 주요 조항과 공식 법령 원문을 볼 수 있어요.",
+                lawLinkBtn: "법령 원문 보기"
+            },
+            en: {
+                topLabel: "Visit Check",
+                backBtn: "Back",
+                largeText: "Large Text",
+                langModalTitle: "Choose a language",
+                langModalClose: "Close",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Clear",
+
+                s1Title: "Do you have a visit reservation?",
+                s1Sub: "Let us know if you booked in advance on HiKorea.",
+                s1YesTitle: "Yes, I have a reservation",
+                s1YesDesc: "I have my confirmation slip or text message",
+                s1NoTitle: "No, I don't have one",
+                s1NoDesc: "Check if I can visit without a reservation",
+                s1ErrorTitle: "Had a HiKorea reservation error?",
+                s1ErrorDesc: "Not an exemption, but staff will verify it at the counter",
+
+                s2Title: "Do you qualify for an exemption?",
+                s2Sub: "Select any that apply. Supporting documents are required.",
+                s2Badge: "Docs Required",
+                s2NoneBtn: "None apply",
+
+                s3Title: "What service do you need today?",
+                s3Sub: "Tap all services that apply to your visit.",
+                s3NoneBtn: "None apply",
+
+                confirmIdle: "Continue",
+                confirmCount: (n) => `Continue (${n})`,
+                tempBadge: "Temporary",
+                docBadge: "Docs Required",
+                btnRetry: "Go back",
+                btnHome: "Start over",
+                countdown: (sec) => `Returning to start in ${sec}s`,
+
+                resReservedTitle: "You're ready to check in\nfor your reservation",
+                resReservedDesc: "Please prepare your confirmation and documents, take a queue ticket, and wait for your number.",
+                resReservedTipTitle: "Before going to the counter",
+                resReservedTips: [
+                    "Double-check your reserved time slot.",
+                    "Have your passport or Residence Card (ARC) ready.",
+                    "Bring your completed application form and required documents."
+                ],
+
+                resOkTitle: "No reservation needed\nfor your visit today",
+                resOkDesc: "Please take a queue ticket at the machine and proceed to the counter.",
+                resOkMixedErrorTitle: "Eligible service &\ncounter verification selected",
+                resOkMixedErrorDesc: "Exempt services can proceed directly; the reservation error will be reviewed at the counter.",
+                docWarningTitle: "Bring supporting documents",
+                docWarningDesc: "Please present official proof of your exemption category at the counter.",
+                selectedListTitle: "Selected items",
+
+                resConsultBadge: "Same-Day Ticket",
+                resConsultTitle: "You can get a same-day ticket\nfor a quick consultation",
+                resConsultDesc: "Please receive a same-day expiring queue ticket on site and wait for your turn.",
+                resConsultNoteTitle: "Please note",
+                resConsultNoteDesc: "Actual applications (extensions, changes, registration, etc.) may still require a reservation or exemption.",
+
+                resPreScreenBadge: "On-site Guide",
+                resPreScreenTitle: "Please ask a volunteer or\npublic service worker for help",
+                resPreScreenDesc: "For immigrant investor preliminary screening, on-site volunteers or public service workers will guide you.",
+                resPreScreenNoteTitle: "How to get help",
+                resPreScreenNoteDesc: "Show this screen to a volunteer or public service worker on site for quick assistance.",
+
+                resErrorBadge: "Not Exempt · Counter Check",
+                resErrorTitle: "Not an exemption, but staff\nwill check it at the counter",
+                resErrorDesc: "A HiKorea error does not exempt a visit reservation. Our staff will perform a secondary check at the counter.",
+                resErrorTipTitle: "Before heading to the counter",
+                resErrorTips: [
+                    "Show a screenshot or photo of the error message if available.",
+                    "Have your passport or Residence Card (ARC) ready.",
+                    "Keep your login account and booking details handy."
+                ],
+
+                resMixedTitle: "Follow the guidance below\nfor each selected item",
+                resMixedDesc: "Please refer to the on-site instructions for each item.",
+                inlinePreScreenTitle: "Preliminary Screening · On-site Guide",
+                inlinePreScreenDesc: "Please receive guidance from an on-site volunteer or public service worker.",
+                inlineConsultTitle: "Quick Consultation · Same-Day Ticket",
+                inlineConsultDesc: "A same-day expiring queue ticket can be issued on site.",
+                inlineErrorTitle: "HiKorea Error · Not an Exemption",
+                inlineErrorDesc: "Staff will conduct a secondary check of the error at the counter.",
+
+                resNoneTitle: "An online reservation\nis required first",
+                resNoneDesc: "Walk-in service is not available for other cases. Please reserve your visit on HiKorea first.",
+                hikoreaBoxTitle: "HiKorea Visit Reservation",
+                hikoreaBoxDesc: "hikorea.go.kr → Sign In → Reserve Visit",
+                hikoreaBtn: "Open HiKorea",
+                callCenterLabel: "Contact Center 1345",
+                lawSectionTitle: "Related Laws & Guidelines",
+                lawSectionHint: "Tap an item to view key provisions and official links.",
+                lawLinkBtn: "View official source"
+            },
+            zh: {
+                topLabel: "预约确认",
+                backBtn: "返回",
+                largeText: "大字体",
+                langModalTitle: "请选择语言",
+                langModalClose: "关闭",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "清空选择",
+
+                s1Title: "您提前进行访问预约了吗？",
+                s1Sub: "请先选择是否已在 HiKorea 网站预约。",
+                s1YesTitle: "是的，已预约",
+                s1YesDesc: "我已收到预约确认单或短信通知",
+                s1NoTitle: "没有预约",
+                s1NoDesc: "确认是否可以免预约直接办理",
+                s1ErrorTitle: "HiKorea 预约时出现系统故障了吗？",
+                s1ErrorDesc: "不属于免预约对象，将由窗口进行二次确认",
+
+                s2Title: "您属于免预约例外对象吗？",
+                s2Sub: "如符合以下情况，提交证明材料即可直接办理。",
+                s2Badge: "需提交证明",
+                s2NoneBtn: "均不符合",
+
+                s3Title: "今天需要办理哪项业务？",
+                s3Sub: "请点击选择所有符合您需求的业务。",
+                s3NoneBtn: "均不符合",
+
+                confirmIdle: "选择完成",
+                confirmCount: (n) => `选择完成 (${n})`,
+                tempBadge: "临时例外",
+                docBadge: "需提交证明",
+                btnRetry: "重新选择",
+                btnHome: "返回首页",
+                countdown: (sec) => `${sec}秒后自动返回首页`,
+
+                resReservedTitle: "请按预约时间\n直接取号办理",
+                resReservedDesc: "请备好预约确认单（或短信）及所需材料，在取号机领取等待号。",
+                resReservedTipTitle: "前往窗口前请确认",
+                resReservedTips: [
+                    "请核对您的预约时间段。",
+                    "请准备好护照或外国人登录证（身份证）。",
+                    "请携带申请表及业务所需的全部材料。"
+                ],
+
+                resOkTitle: "无需提前预约\n今日可直接受理",
+                resOkDesc: "请在取号机领取等待号后前往窗口办理。",
+                resOkMixedErrorTitle: "包含可直接受理业务及\n需窗口确认项目",
+                resOkMixedErrorDesc: "免预约业务可直接取号办理；预约故障将由窗口进行二次确认。",
+                docWarningTitle: "请务必携带证明材料",
+                docWarningDesc: "请在窗口办理时出示能够证明您属于例外对象的相关材料。",
+                selectedListTitle: "已选项目",
+
+                resConsultBadge: "当日过期号码牌",
+                resConsultTitle: "简单咨询可现场领取\n当日过期号码牌",
+                resConsultDesc: "请在现场领取当日过期号码牌，按顺序接受咨询。",
+                resConsultNoteTitle: "温馨提示",
+                resConsultNoteDesc: "办理延期、变更、登录等具体业务时，仍可能需要提前预约或符合例外条件。",
+
+                resPreScreenBadge: "现场引导",
+                resPreScreenTitle: "请接受志愿者及\n社会服务人员的引导",
+                resPreScreenDesc: "办理投资移民事前审查时，请咨询现场的志愿者或社会服务人员获取指引。",
+                resPreScreenNoteTitle: "引导说明",
+                resPreScreenNoteDesc: "向现场志愿者或社会服务人员出示此画面，即可快速获得指引。",
+
+                resErrorBadge: "非免预约 · 窗口二次确认",
+                resErrorTitle: "虽不属于免预约对象\n将由窗口进行二次确认",
+                resErrorDesc: "HiKorea 预约故障不属于免预约情形。窗口工作人员将二次核实故障情况后再为您指引。",
+                resErrorTipTitle: "前往窗口前请准备",
+                resErrorTips: [
+                    "如有故障画面截图或照片，请提前准备好。",
+                    "请准备好护照或外国人登录证（身份证）。",
+                    "请确认您使用的登录账号及填写的信息。"
+                ],
+
+                resMixedTitle: "请按以下说明\n办理各项已选业务",
+                resMixedDesc: "请参考以下各项业务的现场指引。",
+                inlinePreScreenTitle: "投资移民事前审查 · 现场引导",
+                inlinePreScreenDesc: "请接受现场志愿者及社会服务人员的引导。",
+                inlineConsultTitle: "简单咨询 · 当日过期号码牌",
+                inlineConsultDesc: "可现场领取当日过期号码牌进行咨询。",
+                inlineErrorTitle: "HiKorea 预约故障 · 非免预约",
+                inlineErrorDesc: "不属于免预约对象，将由窗口核实故障情况。",
+
+                resNoneTitle: "该业务需要提前\n进行网上访问预约",
+                resNoneDesc: "不符合例外情况的业务无法当日直接受理，请先在 HiKorea 网站预约后再来。",
+                hikoreaBoxTitle: "HiKorea 访问预约指南",
+                hikoreaBoxDesc: "hikorea.go.kr → 登录 → 申请访问预约",
+                hikoreaBtn: "打开 HiKorea",
+                callCenterLabel: "外国人综合咨询 1345",
+                lawSectionTitle: "参考相关法令",
+                lawSectionHint: "点击项目可查看主要条款及官方原文链接。",
+                lawLinkBtn: "查看官方原文"
+            },
+            vi: {
+                topLabel: "Kiểm tra đặt lịch",
+                backBtn: "Quay lại",
+                largeText: "Chữ lớn",
+                langModalTitle: "Chọn ngôn ngữ",
+                langModalClose: "Đóng",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Xóa chọn",
+
+                s1Title: "Bạn đã đặt lịch hẹn trước chưa?",
+                s1Sub: "Vui lòng chọn xem bạn đã đặt lịch trên HiKorea hay chưa.",
+                s1YesTitle: "Rồi, tôi đã đặt lịch",
+                s1YesDesc: "Tôi có giấy xác nhận hoặc tin nhắn đặt lịch",
+                s1NoTitle: "Chưa, tôi chưa đặt lịch",
+                s1NoDesc: "Kiểm tra xem có thể làm thủ tục không cần đặt lịch không",
+                s1ErrorTitle: "Bạn gặp lỗi đặt lịch trên HiKorea?",
+                s1ErrorDesc: "Không thuộc diện miễn đặt lịch, quầy sẽ kiểm tra lại lần 2",
+
+                s2Title: "Bạn có thuộc diện miễn đặt lịch không?",
+                s2Sub: "Nếu thuộc các mục dưới đây, bạn có thể nộp giấy tờ chứng minh để làm ngay.",
+                s2Badge: "Cần giấy tờ chứng minh",
+                s2NoneBtn: "Không có mục phù hợp",
+
+                s3Title: "Hôm nay bạn đến làm thủ tục gì?",
+                s3Sub: "Vui lòng chọn tất cả các thủ tục bạn cần làm.",
+                s3NoneBtn: "Không có mục phù hợp",
+
+                confirmIdle: "Hoàn tất chọn",
+                confirmCount: (n) => `Đã chọn ${n} mục`,
+                tempBadge: "Miễn tạm thời",
+                docBadge: "Cần giấy tờ chứng minh",
+                btnRetry: "Chọn lại",
+                btnHome: "Về trang đầu",
+                countdown: (sec) => `Quay về trang đầu sau ${sec} giây`,
+
+                resReservedTitle: "Bạn có thể làm thủ tục ngay\ntheo giờ đã đặt",
+                resReservedDesc: "Hãy chuẩn bị giấy xác nhận (hoặc tin nhắn) cùng hồ sơ, sau đó lấy số thứ tự tại máy.",
+                resReservedTipTitle: "Kiểm tra trước khi đến quầy",
+                resReservedTips: [
+                    "Kiểm tra lại khung giờ bạn đã đặt lịch.",
+                    "Chuẩn bị hộ chiếu hoặc thẻ đăng ký người nước ngoài (ARC).",
+                    "Mang theo đơn đăng ký và đầy đủ hồ sơ theo từng thủ tục."
+                ],
+
+                resOkTitle: "Bạn có thể làm thủ tục ngay\nkhông cần đặt lịch hẹn",
+                resOkDesc: "Vui lòng lấy số thứ tự tại máy và chờ đến lượt tại quầy.",
+                resOkMixedErrorTitle: "Có thủ tục được tiếp nhận ngay\nvà mục cần quầy xác nhận",
+                resOkMixedErrorDesc: "Thủ tục được miễn đặt lịch có thể lấy số ngay; trường hợp lỗi đặt lịch sẽ được quầy kiểm tra lần 2.",
+                docWarningTitle: "Vui lòng mang theo giấy tờ chứng minh",
+                docWarningDesc: "Khi đến quầy, hãy xuất trình giấy tờ chứng minh bạn thuộc diện miễn đặt lịch.",
+                selectedListTitle: "Mục đã chọn",
+
+                resConsultBadge: "Số thứ tự trong ngày",
+                resConsultTitle: "Tư vấn đơn giản có thể nhận\nsố thứ tự dùng trong ngày",
+                resConsultDesc: "Vui lòng nhận số thứ tự hết hạn trong ngày tại chỗ và chờ đến lượt tư vấn.",
+                resConsultNoteTitle: "Lưu ý",
+                resConsultNoteDesc: "Các thủ tục nộp hồ sơ (gia hạn, thay đổi, đăng ký...) vẫn có thể yêu cầu đặt lịch hẹn hoặc thuộc diện miễn.",
+
+                resPreScreenBadge: "Hướng dẫn tại chỗ",
+                resPreScreenTitle: "Vui lòng nhận hướng dẫn từ\ntình nguyện viên hoặc nhân viên hỗ trợ",
+                resPreScreenDesc: "Với thẩm định sơ bộ đầu tư nhập cư, hãy liên hệ tình nguyện viên hoặc nhân viên phục vụ công ích tại chỗ để được hướng dẫn.",
+                resPreScreenNoteTitle: "Hướng dẫn sử dụng",
+                resPreScreenNoteDesc: "Hãy đưa màn hình này cho tình nguyện viên hoặc nhân viên phục vụ công ích tại chỗ để được hỗ trợ nhanh.",
+
+                resErrorBadge: "Không miễn đặt lịch · Kiểm tra lần 2 tại quầy",
+                resErrorTitle: "Không thuộc diện miễn đặt lịch,\nquầy sẽ kiểm tra lại lần 2",
+                resErrorDesc: "Lỗi đặt lịch trên HiKorea không thuộc diện miễn đặt lịch. Nhân viên quầy sẽ kiểm tra nội dung lỗi và hướng dẫn bước tiếp theo.",
+                resErrorTipTitle: "Chuẩn bị trước khi đến quầy",
+                resErrorTips: [
+                    "Chuẩn bị ảnh chụp màn hình hoặc hình ảnh báo lỗi (nếu có).",
+                    "Chuẩn bị hộ chiếu hoặc thẻ đăng ký người nước ngoài (ARC).",
+                    "Kiểm tra lại tài khoản đăng nhập và thông tin đã nhập khi đặt lịch."
+                ],
+
+                resMixedTitle: "Vui lòng làm theo hướng dẫn\ncho từng mục bạn đã chọn",
+                resMixedDesc: "Hãy tham khảo hướng dẫn tại chỗ dưới đây cho từng mục.",
+                inlinePreScreenTitle: "Thẩm định sơ bộ đầu tư nhập cư · Hướng dẫn tại chỗ",
+                inlinePreScreenDesc: "Vui lòng nhận hướng dẫn từ tình nguyện viên và nhân viên phục vụ công ích tại chỗ.",
+                inlineConsultTitle: "Tư vấn đơn giản · Số thứ tự trong ngày",
+                inlineConsultDesc: "Bạn có thể nhận số thứ tự dùng trong ngày tại chỗ để được tư vấn.",
+                inlineErrorTitle: "Lỗi đặt lịch HiKorea · Không miễn đặt lịch",
+                inlineErrorDesc: "Không thuộc diện miễn; quầy sẽ kiểm tra lại màn hình lỗi lần 2.",
+
+                resNoneTitle: "Thủ tục này cần đặt lịch hẹn\ntrước khi đến",
+                resNoneDesc: "Không thuộc diện miễn đặt lịch nên khó tiếp nhận trong ngày. Vui lòng đặt lịch trước trên HiKorea.",
+                hikoreaBoxTitle: "Đặt lịch hẹn HiKorea",
+                hikoreaBoxDesc: "Truy cập hikorea.go.kr → Đăng nhập → Đặt lịch hẹn thăm",
+                hikoreaBtn: "Mở HiKorea",
+                callCenterLabel: "Tổng đài hỗ trợ người nước ngoài 1345",
+                lawSectionTitle: "Tham khảo quy định pháp luật liên quan",
+                lawSectionHint: "Chạm vào từng mục để xem điều khoản chính và đường dẫn văn bản chính thức.",
+                lawLinkBtn: "Xem văn bản gốc"
+            },
+            id: {
+                topLabel: "Cek Janji Kunjungan",
+                backBtn: "Kembali",
+                largeText: "Teks Besar",
+                langModalTitle: "Pilih Bahasa",
+                langModalClose: "Tutup",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Hapus pilihan",
+
+                s1Title: "Apakah Anda sudah membuat janji kunjungan?",
+                s1Sub: "Pilih terlebih dahulu apakah Anda sudah memesan di HiKorea.",
+                s1YesTitle: "Ya, saya sudah memesan",
+                s1YesDesc: "Saya membawa bukti konfirmasi atau pesan SMS",
+                s1NoTitle: "Belum, saya belum memesan",
+                s1NoDesc: "Periksa apakah saya bisa dilayani tanpa janji",
+                s1ErrorTitle: "Mengalami error saat memesan di HiKorea?",
+                s1ErrorDesc: "Bukan pengecualian, namun petugas loket akan memeriksanya kembali",
+
+                s2Title: "Apakah Anda termasuk kategori pengecualian?",
+                s2Sub: "Jika sesuai, Anda dapat langsung dilayani dengan membawa dokumen pendukung.",
+                s2Badge: "Perlu Dokumen",
+                s2NoneBtn: "Tidak ada yang sesuai",
+
+                s3Title: "Layanan apa yang Anda perlukan hari ini?",
+                s3Sub: "Pilih semua layanan yang sesuai dengan keperluan Anda.",
+                s3NoneBtn: "Tidak ada yang sesuai",
+
+                confirmIdle: "Selesai memilih",
+                confirmCount: (n) => `Selesai (${n} dipilih)`,
+                tempBadge: "Pengecualian Sementara",
+                docBadge: "Perlu Dokumen",
+                btnRetry: "Pilih ulang",
+                btnHome: "Ke awal",
+                countdown: (sec) => `Kembali ke halaman awal dalam ${sec} detik`,
+
+                resReservedTitle: "Anda dapat langsung dilayani\nsesuai jadwal janji Anda",
+                resReservedDesc: "Siapkan bukti janji (atau SMS) dan dokumen Anda, lalu ambil nomor antrean di mesin tiket.",
+                resReservedTipTitle: "Periksa sebelum ke loket",
+                resReservedTips: [
+                    "Pastikan kembali jadwal jam kunjungan Anda.",
+                    "Siapkan paspor atau Kartu Registrasi Orang Asing (ARC).",
+                    "Bawa formulir permohonan dan seluruh dokumen persyaratan."
+                ],
+
+                resOkTitle: "Anda dapat langsung dilayani\ntanpa janji kunjungan",
+                resOkDesc: "Silakan ambil nomor antrean di mesin dan tunggu giliran Anda di loket.",
+                resOkMixedErrorTitle: "Ada layanan langsung dan\nitem yang perlu dicek di loket",
+                resOkMixedErrorDesc: "Layanan pengecualian dapat langsung ambil antrean; error pemesanan akan diperiksa ulang di loket.",
+                docWarningTitle: "Pastikan membawa dokumen pendukung",
+                docWarningDesc: "Tunjukkan dokumen resmi yang membuktikan kategori pengecualian Anda di loket.",
+                selectedListTitle: "Item yang dipilih",
+
+                resConsultBadge: "Tiket Berlaku Hari Ini",
+                resConsultTitle: "Konsultasi singkat dapat\nmengambil tiket antrean hari ini",
+                resConsultDesc: "Silakan ambil nomor antrean yang berlaku hari ini di lokasi dan tunggu giliran konsultasi.",
+                resConsultNoteTitle: "Harap diperhatikan",
+                resConsultNoteDesc: "Pengajuan layanan resmi (perpanjangan, perubahan, registrasi, dll.) tetap mungkin memerlukan janji kunjungan atau status pengecualian.",
+
+                resPreScreenBadge: "Panduan di Lokasi",
+                resPreScreenTitle: "Silakan ikuti panduan relawan\natau petugas layanan sosial",
+                resPreScreenDesc: "Untuk pemeriksaan awal imigrasi investasi, silakan temui relawan atau petugas layanan sosial di lokasi.",
+                resPreScreenNoteTitle: "Cara mendapatkan panduan",
+                resPreScreenNoteDesc: "Tunjukkan layar ini kepada relawan atau petugas layanan sosial di lokasi agar segera dibantu.",
+
+                resErrorBadge: "Bukan Pengecualian · Cek Tahap 2 di Loket",
+                resErrorTitle: "Bukan pengecualian, namun petugas\nakan memeriksanya di loket",
+                resErrorDesc: "Error pemesanan HiKorea bukan termasuk pengecualian janji. Petugas loket akan memeriksa kendala Anda dan mengarahkan langkah selanjutnya.",
+                resErrorTipTitle: "Siapkan sebelum ke loket",
+                resErrorTips: [
+                    "Siapkan tangkapan layar (screenshot) atau foto pesan error jika ada.",
+                    "Siapkan paspor atau Kartu Registrasi Orang Asing (ARC).",
+                    "Pastikan akun login dan data yang Anda masukkan saat memesan."
+                ],
+
+                resMixedTitle: "Ikuti panduan berikut\nuntuk setiap item yang dipilih",
+                resMixedDesc: "Silakan ikuti petunjuk di lokasi sesuai kategori di bawah ini.",
+                inlinePreScreenTitle: "Pemeriksaan Awal Imigrasi Investasi · Panduan Lokasi",
+                inlinePreScreenDesc: "Silakan minta panduan dari relawan atau petugas layanan sosial di lokasi.",
+                inlineConsultTitle: "Konsultasi Singkat · Tiket Hari Ini",
+                inlineConsultDesc: "Anda dapat mengambil nomor antrean berlaku hari ini di lokasi untuk konsultasi.",
+                inlineErrorTitle: "Error Pemesanan HiKorea · Bukan Pengecualian",
+                inlineErrorDesc: "Bukan kategori pengecualian; petugas loket akan memeriksa bukti error secara langsung.",
+
+                resNoneTitle: "Layanan ini memerlukan\njanji kunjungan terlebih dahulu",
+                resNoneDesc: "Karena tidak termasuk pengecualian, pendaftaran di hari yang sama tidak tersedia. Silakan pesan di HiKorea terlebih dahulu.",
+                hikoreaBoxTitle: "Janji Kunjungan HiKorea",
+                hikoreaBoxDesc: "Buka hikorea.go.kr → Masuk → Ajukan Janji Kunjungan",
+                hikoreaBtn: "Buka HiKorea",
+                callCenterLabel: "Pusat Informasi Orang Asing 1345",
+                lawSectionTitle: "Referensi Peraturan Terkait",
+                lawSectionHint: "Ketuk item untuk melihat pasal utama dan tautan resmi.",
+                lawLinkBtn: "Lihat sumber resmi"
+            },
+            hi: {
+                topLabel: "अपॉइंटमेंट जांच",
+                backBtn: "पीछे",
+                largeText: "बड़े अक्षर",
+                langModalTitle: "कृपया भाषा चुनें",
+                langModalClose: "बंद करें",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "चयन हटाएं",
+
+                s1Title: "क्या आपने पहले से विज़िट अपॉइंटमेंट लिया है?",
+                s1Sub: "कृपया चुनें कि क्या आपने HiKorea पर पहले से बुकिंग की है।",
+                s1YesTitle: "हां, मैंने अपॉइंटमेंट लिया है",
+                s1YesDesc: "मेरे पास कन्फर्मेशन पर्ची या मैसेज है",
+                s1NoTitle: "नहीं, मैंने बुकिंग नहीं की है",
+                s1NoDesc: "जांचें कि क्या बिना बुकिंग के काम हो सकता है",
+                s1ErrorTitle: "क्या HiKorea बुकिंग में कोई त्रुटि (Error) आई?",
+                s1ErrorDesc: "यह छूट में नहीं आता, लेकिन काउंटर पर दोबारा जांच की जाएगी",
+
+                s2Title: "क्या आप छूट (Exemption) की श्रेणी में आते हैं?",
+                s2Sub: "नीचे दी गई श्रेणी में आने पर प्रमाण दस्तावेज़ दिखाकर सीधे आवेदन कर सकते हैं।",
+                s2Badge: "दस्तावेज़ आवश्यक",
+                s2NoneBtn: "इनमें से कोई नहीं",
+
+                s3Title: "आज आप किस सेवा के लिए आए हैं?",
+                s3Sub: "अपने काम से जुड़े सभी विकल्प चुनें।",
+                s3NoneBtn: "इनमें से कोई नहीं",
+
+                confirmIdle: "चयन पूरा करें",
+                confirmCount: (n) => `${n} चुने गए · आगे बढ़ें`,
+                tempBadge: "अस्थायी छूट",
+                docBadge: "दस्तावेज़ आवश्यक",
+                btnRetry: "फिर से चुनें",
+                btnHome: "शुरुआत पर जाएं",
+                countdown: (sec) => `${sec} सेकंड में मुख्य स्क्रीन पर वापस जाएगा`,
+
+                resReservedTitle: "आप अपने निर्धारित समय पर\nसीधे आवेदन कर सकते हैं",
+                resReservedDesc: "कृपया अपॉइंटमेंट कन्फर्मेशन (या मैसेज) और दस्तावेज़ तैयार रखें, और मशीन से टोकन नंबर लें।",
+                resReservedTipTitle: "काउंटर पर जाने से पहले जांचें",
+                resReservedTips: [
+                    "अपना आरक्षित समय स्लॉट दोबारा जांच लें।",
+                    "पासपोर्ट या विदेशी पंजीकरण कार्ड (ARC) तैयार रखें।",
+                    "आवेदन पत्र और सेवा के लिए आवश्यक सभी दस्तावेज़ साथ लाएं।"
+                ],
+
+                resOkTitle: "बिना अपॉइंटमेंट के आज\nसीधे आवेदन किया जा सकता है",
+                resOkDesc: "कृपया टोकन मशीन से नंबर लें और अपनी बारी आने पर काउंटर पर जाएं।",
+                resOkMixedErrorTitle: "सीधे स्वीकार्य सेवा और\nकाउंटर जांच दोनों चुने गए हैं",
+                resOkMixedErrorDesc: "छूट वाली सेवाओं के लिए टोकन लें; बुकिंग त्रुटि की जांच काउंटर पर की जाएगी।",
+                docWarningTitle: "सहायक दस्तावेज़ अवश्य साथ रखें",
+                docWarningDesc: "कृपया काउंटर पर अपनी छूट श्रेणी को साबित करने वाला आधिकारिक दस्तावेज़ प्रस्तुत करें।",
+                selectedListTitle: "चुने गए विकल्प",
+
+                resConsultBadge: "आज का टोकन नंबर",
+                resConsultTitle: "सामान्य परामर्श के लिए आज का\nटोकन नंबर मिल सकता है",
+                resConsultDesc: "कृपया यहीं से आज की वैधता वाला टोकन नंबर लें और अपनी बारी की प्रतीक्षा करें।",
+                resConsultNoteTitle: "कृपया ध्यान दें",
+                resConsultNoteDesc: "परामर्श के अलावा अन्य आवेदन (विस्तार, परिवर्तन, पंजीकरण आदि) के लिए अपॉइंटमेंट या छूट की आवश्यकता हो सकती है।",
+
+                resPreScreenBadge: "ऑन-साइट मार्गदर्शन",
+                resPreScreenTitle: "कृपया स्वयंसेवक या जनसेवा\nकर्मचारी से मार्गदर्शन लें",
+                resPreScreenDesc: "निवेशक आव्रजन प्रारंभिक जांच के लिए यहां मौजूद स्वयंसेवक या जनसेवा कर्मचारी आपकी सहायता करेंगे।",
+                resPreScreenNoteTitle: "उपयोग निर्देश",
+                resPreScreenNoteDesc: "तेज़ सहायता के लिए यह स्क्रीन यहां मौजूद स्वयंसेवक या जनसेवा कर्मचारी को दिखाएं।",
+
+                resErrorBadge: "छूट नहीं · काउंटर पर द्वितीय जांच",
+                resErrorTitle: "यह छूट की श्रेणी में नहीं है,\nपर काउंटर पर इसकी जांच होगी",
+                resErrorDesc: "HiKorea बुकिंग त्रुटि को अपॉइंटमेंट से छूट नहीं मिलती। काउंटर कर्मचारी त्रुटि की जांच कर आगे की प्रक्रिया बताएंगे।",
+                resErrorTipTitle: "काउंटर पर जाने से पहले तैयार रखें",
+                resErrorTips: [
+                    "यदि त्रुटि स्क्रीन का स्क्रीनशॉट या फोटो है तो दिखाएं।",
+                    "पासपोर्ट या विदेशी पंजीकरण कार्ड (ARC) तैयार रखें।",
+                    "बुकिंग में इस्तेमाल किया गया लॉगिन खाता और जानकारी तैयार रखें।"
+                ],
+
+                resMixedTitle: "चुने गए प्रत्येक विकल्प के लिए\nनीचे दिए निर्देश देखें",
+                resMixedDesc: "कृपया प्रत्येक विषय के अनुसार स्थल पर मार्गदर्शन प्राप्त करें।",
+                inlinePreScreenTitle: "निवेशक प्रारंभिक जांच · ऑन-साइट मार्गदर्शन",
+                inlinePreScreenDesc: "कृपया स्थल पर मौजूद स्वयंसेवक या जनसेवा कर्मचारी का मार्गदर्शन लें।",
+                inlineConsultTitle: "सामान्य परामर्श · आज का टोकन",
+                inlineConsultDesc: "परामर्श के लिए स्थल पर आज की वैधता वाला टोकन नंबर प्राप्त कर सकते हैं।",
+                inlineErrorTitle: "HiKorea बुकिंग त्रुटि · छूट नहीं",
+                inlineErrorDesc: "यह छूट नहीं है; काउंटर पर त्रुटि विवरण की दोबारा जांच की जाएगी।",
+
+                resNoneTitle: "इस सेवा के लिए पहले से\nऑनलाइन अपॉइंटमेंट आवश्यक है",
+                resNoneDesc: "यह छूट की श्रेणी में नहीं आता, इसलिए आज सीधे आवेदन कठिन है। कृपया HiKorea पर पहले से बुकिंग करें।",
+                hikoreaBoxTitle: "HiKorea विज़िट अपॉइंटमेंट",
+                hikoreaBoxDesc: "hikorea.go.kr खोलें → लॉगिन करें → विज़िट अपॉइंटमेंट बुक करें",
+                hikoreaBtn: "HiKorea खोलें",
+                callCenterLabel: "विदेशी सूचना केंद्र 1345",
+                lawSectionTitle: "संबंधित कानून एवं नियम देखें",
+                lawSectionHint: "मुख्य धाराएं और आधिकारिक लिंक देखने के लिए आइटम पर टैप करें।",
+                lawLinkBtn: "आधिकारिक स्रोत देखें"
+            },
+            tl: {
+                topLabel: "Pagsusuri ng Reservation",
+                backBtn: "Bumalik",
+                largeText: "Malaking Teksto",
+                langModalTitle: "Pumili ng wika",
+                langModalClose: "Isara",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Burahin",
+
+                s1Title: "Mayroon ka na bang visit reservation?",
+                s1Sub: "Pakipili muna kung nakapagpa-reserve ka na sa HiKorea.",
+                s1YesTitle: "Oo, may reservation ako",
+                s1YesDesc: "May dala akong confirmation slip o text message",
+                s1NoTitle: "Wala akong reservation",
+                s1NoDesc: "Tingnan kung maaaring mag-apply nang walang reservation",
+                s1ErrorTitle: "Nagkaroon ba ng error sa HiKorea reservation?",
+                s1ErrorDesc: "Hindi ito exemption, pero susuriin ito sa counter",
+
+                s2Title: "Kabilang ka ba sa mga exempted sa reservation?",
+                s2Sub: "Kung oo, maaari kang mag-apply agad basta may dalang patunay na dokumento.",
+                s2Badge: "Kailangan ng Dokumento",
+                s2NoneBtn: "Wala sa mga ito",
+
+                s3Title: "Anong serbisyo ang kailangan mo ngayon?",
+                s3Sub: "Piliin ang lahat ng serbisyong kailangan mo.",
+                s3NoneBtn: "Wala sa mga ito",
+
+                confirmIdle: "Tapos na pumili",
+                confirmCount: (n) => `Ituloy (${n} napili)`,
+                tempBadge: "Pansamantalang Exemption",
+                docBadge: "Kailangan ng Dokumento",
+                btnRetry: "Pumili muli",
+                btnHome: "Bumalik sa simula",
+                countdown: (sec) => `Babalik sa simula sa loob ng ${sec} segundo`,
+
+                resReservedTitle: "Maaari ka nang mag-check in\nsa oras ng iyong reservation",
+                resReservedDesc: "Ihanda ang iyong confirmation (o text) at mga dokumento, kumuha ng queue ticket, at hintayin ang iyong numero.",
+                resReservedTipTitle: "Tiyakin bago pumunta sa counter",
+                resReservedTips: [
+                    "Suriin muli ang oras ng iyong reservation.",
+                    "Ihanda ang iyong pasaporte o Residence Card (ARC).",
+                    "Dalhin ang application form at lahat ng kinakailangang dokumento."
+                ],
+
+                resOkTitle: "Maaari kang mag-apply agad\nnang walang reservation",
+                resOkDesc: "Kumuha ng queue ticket sa makina at pumunta sa counter kapag tinawag ang iyong numero.",
+                resOkMixedErrorTitle: "May direktang serbisyo at\nitem na susuriin sa counter",
+                resOkMixedErrorDesc: "Maaaring kumuha ng ticket para sa exempt na serbisyo; ang reservation error ay susuriin pa sa counter.",
+                docWarningTitle: "Huwag kalimutan ang patunay na dokumento",
+                docWarningDesc: "Ipakita sa counter ang opisyal na dokumentong nagpapatunay ng iyong exemption.",
+                selectedListTitle: "Mga napiling item",
+
+                resConsultBadge: "Same-Day Ticket",
+                resConsultTitle: "Maaaring kumuha ng same-day\nticket para sa simpleng konsultasyon",
+                resConsultDesc: "Kumuha ng same-day queue ticket dito at maghintay ng iyong turno para sa konsultasyon.",
+                resConsultNoteTitle: "Paalala",
+                resConsultNoteDesc: "Ang mga aktwal na aplikasyon (extension, pagbabago, rehistrasyon, atbp.) ay maaaring mangailangan pa rin ng reservation o exemption.",
+
+                resPreScreenBadge: "Gabay sa Lugar",
+                resPreScreenTitle: "Magpagabay sa volunteer o\npublic service worker dito",
+                resPreScreenDesc: "Para sa immigrant investor preliminary screening, makipag-ugnayan sa mga volunteer o public service worker sa lugar.",
+                resPreScreenNoteTitle: "Paano makakuha ng tulong",
+                resPreScreenNoteDesc: "Ipakita ang screen na ito sa volunteer o public service worker para sa mabilis na gabay.",
+
+                resErrorBadge: "Hindi Exempt · Susuriin sa Counter",
+                resErrorTitle: "Hindi ito exemption, pero\nsusuriin ito ng staff sa counter",
+                resErrorDesc: "Ang error sa HiKorea ay hindi nagbibigay ng exemption sa reservation. Susuriin ng counter ang detalye ng error bago ka gabayan.",
+                resErrorTipTitle: "Ihanda bago pumunta sa counter",
+                resErrorTips: [
+                    "Magpakita ng screenshot o larawan ng error message kung mayroon.",
+                    "Ihanda ang iyong pasaporte o Residence Card (ARC).",
+                    "Ihanda ang login account at detalyeng inilagay sa pag-book."
+                ],
+
+                resMixedTitle: "Sundin ang gabay sa ibaba\npara sa bawat napiling item",
+                resMixedDesc: "Pakitingnan ang mga tagubilin sa lugar para sa bawat item.",
+                inlinePreScreenTitle: "Preliminary Screening · Gabay sa Lugar",
+                inlinePreScreenDesc: "Magpagabay sa mga volunteer at public service worker dito.",
+                inlineConsultTitle: "Simpleng Konsultasyon · Same-Day Ticket",
+                inlineConsultDesc: "Maaaring kumuha ng same-day queue ticket dito para sa konsultasyon.",
+                inlineErrorTitle: "HiKorea Reservation Error · Hindi Exempt",
+                inlineErrorDesc: "Hindi ito exemption; susuriin muli ng staff sa counter ang error.",
+
+                resNoneTitle: "Kailangan munang magpa-reserve\nonline bago bumisita",
+                resNoneDesc: "Hindi kabilang sa exemption kaya hindi maaaring mag-walk-in ngayon. Magpa-reserve muna sa HiKorea.",
+                hikoreaBoxTitle: "HiKorea Visit Reservation",
+                hikoreaBoxDesc: "Pumunta sa hikorea.go.kr → Mag-log in → Mag-reserve ng Pagbisita",
+                hikoreaBtn: "Buksan ang HiKorea",
+                callCenterLabel: "Immigration Contact Center 1345",
+                lawSectionTitle: "Mga Kaugnay na Batas at Gabay",
+                lawSectionHint: "Pindutin ang item upang makita ang mga probisyon at opisyal na link.",
+                lawLinkBtn: "Tingnan ang opisyal na batas"
+            },
+            mn: {
+                topLabel: "Цаг захиалга шалгах",
+                backBtn: "Буцах",
+                largeText: "Том үсэг",
+                langModalTitle: "Хэлээ сонгоно уу",
+                langModalClose: "Хаах",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Арилгах",
+
+                s1Title: "Та урьдчилан цаг захиалсан уу?",
+                s1Sub: "HiKorea сайтаар уулзалтын цаг захиалсан эсэхээ сонгоно уу.",
+                s1YesTitle: "Тийм, цаг захиалсан",
+                s1YesDesc: "Захиалгын баталгаажуулалт эсвэл мессеж байгаа",
+                s1NoTitle: "Үгүй, цаг захиалаагүй",
+                s1NoDesc: "Цаг захиалгагүй үйлчлүүлэх боломжтой эсэхийг шалгая",
+                s1ErrorTitle: "HiKorea цаг захиалахад алдаа гарсан уу?",
+                s1ErrorDesc: "Чөлөөлөгдөхгүй ч цонхон дээр дахин шалгана",
+
+                s2Title: "Та цаг захиалгаас чөлөөлөгдөх этгээд үү?",
+                s2Sub: "Доорх ангилалд багтвал нотлох баримтаа өгөөд шууд үйлчлүүлж болно.",
+                s2Badge: "Нотлох баримт шаардлагатай",
+                s2NoneBtn: "Аль нь ч биш",
+
+                s3Title: "Өнөөдөр ямар үйлчилгээ авах вэ?",
+                s3Sub: "Танд хамаарах бүх үйлчилгээг сонгоно уу.",
+                s3NoneBtn: "Аль нь ч биш",
+
+                confirmIdle: "Сонгож дууслаа",
+                confirmCount: (n) => `${n} сонгосон · Үргэлжлүүлэх`,
+                tempBadge: "Түр чөлөөлөлт",
+                docBadge: "Нотлох баримт шаардлагатай",
+                btnRetry: "Дахин сонгох",
+                btnHome: "Эхлэл рүү",
+                countdown: (sec) => `${sec} секундийн дараа эхний дэлгэц рүү буцна`,
+
+                resReservedTitle: "Захиалсан цагтаа шууд\nүйлчлүүлэх боломжтой",
+                resReservedDesc: "Захиалгын хуудас (эсвэл мессеж) болон материалаа бэлдээд дугаар олгогчоос тасалбар авна уу.",
+                resReservedTipTitle: "Цонхонд очихын өмнө шалгана уу",
+                resReservedTips: [
+                    "Захиалсан цагаа дахин нягтална уу.",
+                    "Гадаад паспорт эсвэл гадаадын иргэний үнэмлэх (ARC) бэлдэнэ үү.",
+                    "Өргөдлийн маягт болон шаардлагатай бичиг баримтаа авчирна уу."
+                ],
+
+                resOkTitle: "Цаг захиалгагүйгээр\nшууд үйлчлүүлэх боломжтой",
+                resOkDesc: "Дугаар олгогч машинаас дугаар авч, ээлжээ хүлээн цонхонд очно уу.",
+                resOkMixedErrorTitle: "Шууд үйлчлүүлэх ажил болон\nцонхоор шалгуулах зүйл байна",
+                resOkMixedErrorDesc: "Чөлөөлөгдөх үйлчилгээнд дугаар авч орно уу; захиалгын алдааг цонхон дээр дахин шалгана.",
+                docWarningTitle: "Нотлох баримтаа заавал авчирна уу",
+                docWarningDesc: "Чөлөөлөгдөх ангилалд хамаарахыг нотлох албан ёсны баримтыг цонхонд үзүүлнэ үү.",
+                selectedListTitle: "Сонгосон зүйлс",
+
+                resConsultBadge: "Өдрийн дугаар",
+                resConsultTitle: "Энгийн зөвлөгөөнд тухайн\nөдрийн дугаар авч болно",
+                resConsultDesc: "Газар дээр нь тухайн өдрийн хүчинтэй дугаар авч дарааллаар зөвлөгөө авна уу.",
+                resConsultNoteTitle: "Анхаарах зүйл",
+                resConsultNoteDesc: "Зөвлөгөөнөөс бусад өргөдөл (сунгалт, өөрчлөлт, бүртгэл г.м)-д цаг захиалга эсвэл чөлөөлөлт тусад нь шаардагдаж болно.",
+
+                resPreScreenBadge: "Газар дээрх чиглүүлэг",
+                resPreScreenTitle: "Сайн дурын ажилтан болон\nолон нийтийн ажилтнаас чиглүүлэг авна уу",
+                resPreScreenDesc: "Хөрөнгө оруулалтын цагаачлалын урьдчилсан шалгалтад танхим дахь сайн дурын болон олон нийтийн ажилтан туслах болно.",
+                resPreScreenNoteTitle: "Ашиглах заавар",
+                resPreScreenNoteDesc: "Энэ дэлгэцийг танхим дахь сайн дурын эсвэл олон нийтийн ажилтанд үзүүлбэл хурдан тусална.",
+
+                resErrorBadge: "Чөлөөлөгдөхгүй · Цонхон дээр 2-р шалгалт",
+                resErrorTitle: "Цаг захиалгаас чөлөөлөгдөхгүй ч\nцонхон дээр дахин шалгана",
+                resErrorDesc: "HiKorea системийн алдаа нь чөлөөлөгдөх шалтгаан болохгүй. Цонхны ажилтан алдааг шалгасны дараа чиглүүлэг өгнө.",
+                resErrorTipTitle: "Цонхонд очихын өмнө бэлдэнэ үү",
+                resErrorTips: [
+                    "Алдаа заасан дэлгэцийн зураг (screenshot) байвал үзүүлнэ үү.",
+                    "Гадаад паспорт эсвэл гадаадын иргэний үнэмлэх (ARC) бэлдэнэ үү.",
+                    "Захиалга хийхэд ашигласан бүртгэл, оруулсан мэдээллээ шалгана уу."
+                ],
+
+                resMixedTitle: "Сонгосон тус бүрийн\nзааврыг доороос харна уу",
+                resMixedDesc: "Доорх зааврын дагуу танхимд үйлчлүүлнэ үү.",
+                inlinePreScreenTitle: "Урьдчилсан шалгалт · Газар дээрх чиглүүлэг",
+                inlinePreScreenDesc: "Танхим дахь сайн дурын болон олон нийтийн ажилтнаас чиглүүлэг авна уу.",
+                inlineConsultTitle: "Энгийн зөвлөгөө · Өдрийн дугаар",
+                inlineConsultDesc: "Тухайн өдрийн хүчинтэй дугаар авч зөвлөгөө авах боломжтой.",
+                inlineErrorTitle: "HiKorea захиалгын алдаа · Чөлөөлөгдөхгүй",
+                inlineErrorDesc: "Чөлөөлөгдөхгүй бөгөөд цонхон дээр алдааг дахин шалгана.",
+
+                resNoneTitle: "Энэ үйлчилгээнд урьдчилан\nцаг захиалж ирэх шаардлагатай",
+                resNoneDesc: "Чөлөөлөгдөх ангилалд ороогүй тул өдөртөө хүлээн авах боломжгүй. HiKorea сайтаас урьдчилан цаг захиална уу.",
+                hikoreaBoxTitle: "HiKorea цаг захиалга",
+                hikoreaBoxDesc: "hikorea.go.kr → Нэвтрэх → Уулзалтын цаг захиалах",
+                hikoreaBtn: "HiKorea нээх",
+                callCenterLabel: "Гадаадын иргэдийн мэдээллийн төв 1345",
+                lawSectionTitle: "Холбогдох хууль, журам үзэх",
+                lawSectionHint: "Зүйл дээр дарж гол заалт болон албан ёсны холбоосыг харна уу.",
+                lawLinkBtn: "Албан ёсны эх сурвалж"
+            },
+            ru: {
+                topLabel: "Проверка записи",
+                backBtn: "Назад",
+                largeText: "Крупный шрифт",
+                langModalTitle: "Выберите язык",
+                langModalClose: "Закрыть",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Сбросить",
+
+                s1Title: "Вы записывались на приём заранее?",
+                s1Sub: "Выберите, оформляли ли вы предварительную запись на HiKorea.",
+                s1YesTitle: "Да, у меня есть запись",
+                s1YesDesc: "Есть подтверждение записи или SMS-уведомление",
+                s1NoTitle: "Нет, я без записи",
+                s1NoDesc: "Проверить, можно ли обратиться без записи",
+                s1ErrorTitle: "Возникла ошибка при записи на HiKorea?",
+                s1ErrorDesc: "Не освобождает от записи, но сотрудник проверит в окне",
+
+                s2Title: "Относитесь ли вы к льготным категориям?",
+                s2Sub: "Если да, вы можете обратиться без записи при наличии подтверждающих документов.",
+                s2Badge: "Нужны документы",
+                s2NoneBtn: "Ничего из этого",
+
+                s3Title: "Какая услуга вам нужна сегодня?",
+                s3Sub: "Отметьте все нужные вам услуги.",
+                s3NoneBtn: "Ничего из этого",
+
+                confirmIdle: "Готово",
+                confirmCount: (n) => `Выбрано: ${n} · Далее`,
+                tempBadge: "Временное исключение",
+                docBadge: "Нужны документы",
+                btnRetry: "Выбрать снова",
+                btnHome: "В начало",
+                countdown: (sec) => `Возврат на главный экран через ${sec} сек.`,
+
+                resReservedTitle: "Вы можете подать документы\nв назначенное время",
+                resReservedDesc: "Подготовьте подтверждение записи (или SMS) и документы, затем возьмите талон в терминале.",
+                resReservedTipTitle: "Проверьте перед обращением в окно",
+                resReservedTips: [
+                    "Уточните забронированное время приёма.",
+                    "Подготовьте паспорт или ID-карту иностранца (ARC).",
+                    "Возьмите заполненную анкету и пакет документов по услуге."
+                ],
+
+                resOkTitle: "Вы можете обратиться сегодня\nбез предварительной записи",
+                resOkDesc: "Пожалуйста, возьмите талон электронной очереди и ожидайте вызова в окно.",
+                resOkMixedErrorTitle: "Выбраны услуги без записи\nи проверка ошибки в окне",
+                resOkMixedErrorDesc: "По льготным услугам возьмите талон; ошибку записи дополнительно проверят в окне.",
+                docWarningTitle: "Обязательно возьмите подтверждающие документы",
+                docWarningDesc: "Предъявите в окне официальный документ, подтверждающий ваше право на приём без записи.",
+                selectedListTitle: "Выбранные пункты",
+
+                resConsultBadge: "Талон на сегодня",
+                resConsultTitle: "Для простой консультации можно\nполучить талон на сегодня",
+                resConsultDesc: "Получите на месте талон, действующий в течение дня, и дождитесь своей очереди.",
+                resConsultNoteTitle: "Обратите внимание",
+                resConsultNoteDesc: "Для подачи заявлений (продление, смена статуса, регистрация и др.) может потребоваться запись или основание для исключения.",
+
+                resPreScreenBadge: "Сопровождение на месте",
+                resPreScreenTitle: "Обратитесь к волонтёрам или\nсотрудникам альтернативной службы",
+                resPreScreenDesc: "По предварительной проверке инвестиционной иммиграции вас сориентируют волонтёры или сотрудники в зале.",
+                resPreScreenNoteTitle: "Как получить помощь",
+                resPreScreenNoteDesc: "Покажите этот экран волонтёру или сотруднику в зале для быстрого сопровождения.",
+
+                resErrorBadge: "Не исключение · Проверка в окне",
+                resErrorTitle: "Это не освобождает от записи,\nно вопрос проверят в окне",
+                resErrorDesc: "Ошибка на HiKorea не является основанием для приёма без записи. Сотрудник проверит детали ошибки и подскажет дальнейшие действия.",
+                resErrorTipTitle: "Подготовьте перед обращением в окно",
+                resErrorTips: [
+                    "Покажите скриншот или фото сообщения об ошибке (если есть).",
+                    "Подготовьте паспорт или ID-карту иностранца (ARC).",
+                    "Проверьте учётную запись и данные, введённые при записи."
+                ],
+
+                resMixedTitle: "Ознакомьтесь с порядком действий\nпо выбранным пунктам",
+                resMixedDesc: "Следуйте инструкциям ниже для каждого выбранного пункта.",
+                inlinePreScreenTitle: "Предварительная проверка · Помощь в зале",
+                inlinePreScreenDesc: "Обратитесь за сопровождением к волонтёрам и сотрудникам в зале.",
+                inlineConsultTitle: "Простая консультация · Талон на сегодня",
+                inlineConsultDesc: "Можно получить на месте талон электронной очереди на сегодня.",
+                inlineErrorTitle: "Ошибка записи HiKorea · Не исключение",
+                inlineErrorDesc: "Не даёт права на приём без записи; сотрудник проверит ошибку в окне.",
+
+                resNoneTitle: "Для этой услуги требуется\nпредварительная онлайн-запись",
+                resNoneDesc: "Услуга не входит в перечень исключений, приём без записи невозможен. Пожалуйста, запишитесь заранее на HiKorea.",
+                hikoreaBoxTitle: "Запись на приём HiKorea",
+                hikoreaBoxDesc: "hikorea.go.kr → Вход → Запись на посещение",
+                hikoreaBtn: "Открыть HiKorea",
+                callCenterLabel: "Информационный центр 1345",
+                lawSectionTitle: "Связанные законы и правила",
+                lawSectionHint: "Нажмите на пункт, чтобы увидеть ключевые статьи и официальные ссылки.",
+                lawLinkBtn: "Открыть официальный источник"
+            },
+            fr: {
+                topLabel: "Vérification de rendez-vous",
+                backBtn: "Retour",
+                largeText: "Grand texte",
+                langModalTitle: "Choisissez votre langue",
+                langModalClose: "Fermer",
+                stepCounter: (cur, total) => `${cur} / ${total}`,
+                resetInline: "Tout effacer",
+
+                s1Title: "Avez-vous pris rendez-vous à l'avance ?",
+                s1Sub: "Indiquez d'abord si vous avez réservé sur HiKorea.",
+                s1YesTitle: "Oui, j'ai un rendez-vous",
+                s1YesDesc: "J'ai ma confirmation ou mon SMS de réservation",
+                s1NoTitle: "Non, je n'ai pas de rendez-vous",
+                s1NoDesc: "Vérifier si je peux effectuer ma démarche sans rendez-vous",
+                s1ErrorTitle: "Une erreur s'est produite sur HiKorea ?",
+                s1ErrorDesc: "Ce n'est pas une dispense, mais le guichet effectuera une vérification",
+
+                s2Title: "Bénéficiez-vous d'une dispense de rendez-vous ?",
+                s2Sub: "Si vous êtes concerné, vous pouvez être reçu immédiatement avec un justificatif.",
+                s2Badge: "Justificatif requis",
+                s2NoneBtn: "Aucun de ces cas",
+
+                s3Title: "Pour quelle démarche venez-vous aujourd'hui ?",
+                s3Sub: "Sélectionnez toutes les démarches qui vous concernent.",
+                s3NoneBtn: "Aucune de ces démarches",
+
+                confirmIdle: "Valider",
+                confirmCount: (n) => `Valider (${n})`,
+                tempBadge: "Dispense temporaire",
+                docBadge: "Justificatif requis",
+                btnRetry: "Modifier",
+                btnHome: "Accueil",
+                countdown: (sec) => `Retour à l'accueil dans ${sec} s`,
+
+                resReservedTitle: "Vous pouvez vous présenter\nà l'heure de votre rendez-vous",
+                resReservedDesc: "Préparez votre confirmation (ou SMS) et vos documents, puis prenez un ticket à la borne.",
+                resReservedTipTitle: "À vérifier avant de passer au guichet",
+                resReservedTips: [
+                    "Vérifiez votre créneau horaire réservé.",
+                    "Préparez votre passeport ou carte de résident (ARC).",
+                    "Apportez votre formulaire et toutes les pièces justificatives."
+                ],
+
+                resOkTitle: "Vous pouvez être reçu aujourd'hui\nsans rendez-vous",
+                resOkDesc: "Veuillez prendre un ticket à la borne et attendre votre tour au guichet.",
+                resOkMixedErrorTitle: "Démarches sans rendez-vous et\nvérification au guichet sélectionnées",
+                resOkMixedErrorDesc: "Prenez un ticket pour vos démarches dispensées ; l'erreur de réservation sera vérifiée au guichet.",
+                docWarningTitle: "N'oubliez pas vos justificatifs",
+                docWarningDesc: "Veuillez présenter au guichet les documents officiels prouvant votre situation de dispense.",
+                selectedListTitle: "Éléments sélectionnés",
+
+                resConsultBadge: "Ticket valable aujourd'hui",
+                resConsultTitle: "Vous pouvez obtenir un ticket du jour\npour une consultation simple",
+                resConsultDesc: "Veuillez retirer sur place un ticket valable aujourd'hui et attendre votre tour.",
+                resConsultNoteTitle: "À noter",
+                resConsultNoteDesc: "Le dépôt de dossiers (prolongation, changement, enregistrement, etc.) peut nécessiter un rendez-vous ou une dispense.",
+
+                resPreScreenBadge: "Orientation sur place",
+                resPreScreenTitle: "Adressez-vous à un bénévole ou\nun agent du service public sur place",
+                resPreScreenDesc: "Pour l'examen préalable d'immigration d'investissement, les bénévoles ou agents présents sur place vous guideront.",
+                resPreScreenNoteTitle: "Comment être guidé",
+                resPreScreenNoteDesc: "Montrez cet écran à un bénévole ou à un agent du service public sur place pour une prise en charge rapide.",
+
+                resErrorBadge: "Pas de dispense · Vérification au guichet",
+                resErrorTitle: "Ce n'est pas une dispense, mais\nle guichet vérifiera votre situation",
+                resErrorDesc: "Une erreur sur HiKorea ne dispense pas de rendez-vous. Un agent vérifiera le problème au guichet avant de vous orienter.",
+                resErrorTipTitle: "À préparer avant le passage au guichet",
+                resErrorTips: [
+                    "Montrez une capture d'écran ou une photo du message d'erreur si vous en avez une.",
+                    "Préparez votre passeport ou carte de résident (ARC).",
+                    "Vérifiez le compte utilisé et les informations saisies lors de la réservation."
+                ],
+
+                resMixedTitle: "Suivez les indications ci-dessous\npour chaque élément sélectionné",
+                resMixedDesc: "Veuillez vous référer aux consignes sur place correspondant à chaque point.",
+                inlinePreScreenTitle: "Examen préalable d'investissement · Orientation sur place",
+                inlinePreScreenDesc: "Veuillez demander conseil à un bénévole ou un agent du service public sur place.",
+                inlineConsultTitle: "Consultation simple · Ticket du jour",
+                inlineConsultDesc: "Vous pouvez obtenir sur place un ticket valable aujourd'hui pour votre consultation.",
+                inlineErrorTitle: "Erreur de réservation HiKorea · Pas de dispense",
+                inlineErrorDesc: "Ce n'est pas une dispense ; le guichet effectuera une vérification de l'erreur.",
+
+                resNoneTitle: "Un rendez-vous en ligne\nest obligatoire au préalable",
+                resNoneDesc: "Cette démarche ne relève pas des dispenses. Veuillez réserver à l'avance sur HiKorea avant de revenir.",
+                hikoreaBoxTitle: "Rendez-vous en ligne HiKorea",
+                hikoreaBoxDesc: "hikorea.go.kr → Connexion → Réserver une visite",
+                hikoreaBtn: "Ouvrir HiKorea",
+                callCenterLabel: "Centre d'appel étrangers 1345",
+                lawSectionTitle: "Textes de loi et règles applicables",
+                lawSectionHint: "Touchez un élément pour lire les articles clés et consulter les sources officielles.",
+                lawLinkBtn: "Voir le texte officiel"
+            }
+        };
+
+        /**
+         * 2단계: 방문예약 예외 대상자 (증빙 서류 제출)
+         */
+        const EXEMPT_ITEMS = [
+            {
+                key: "c2_1",
+                ko: "임산부 또는 출산일로부터 1년 이내 여성(배우자 포함)",
+                en: "Pregnant Women or Within 1 Year of Childbirth (Including Spouse)",
+                zh: "孕妇或分娩后1年以内的女性（含配偶）",
+                vi: "Phụ nữ mang thai hoặc sinh con trong vòng 1 năm (bao gồm vợ/chồng)",
+                id: "Ibu hamil atau wanita dalam 1 tahun pascamelahirkan (termasuk pasangan)",
+                hi: "गर्भवती महिलाएं या प्रसव के 1 वर्ष के भीतर की महिलाएं (पति सहित)",
+                tl: "Buntis o babaeng nanganak sa loob ng 1 taon (kasama ang asawa)",
+                mn: "Жирэмсэн эмэгтэй эсвэл төрснөөс хойш 1 жилийн доторх эмэгтэй (нөхөр багтана)",
+                ru: "Беременные или женщины в течение 1 года после родов (включая супруга)",
+                fr: "Femmes enceintes ou ayant accouché depuis moins d'un an (conjoint inclus)"
+            },
+            {
+                key: "c2_2",
+                ko: "만 1세 미만 영아",
+                en: "Infants Under 1 Year Old",
+                zh: "未满1周岁婴儿",
+                vi: "Trẻ sơ sinh dưới 1 tuổi",
+                id: "Bayi di bawah usia 1 tahun",
+                hi: "1 वर्ष से कम उम्र के शिशु",
+                tl: "Sanggol na wala pang 1 taong gulang",
+                mn: "1 хүртэлх насны нярай",
+                ru: "Младенцы до 1 года",
+                fr: "Nourrissons de moins d'un an"
+            },
+            {
+                key: "c2_3",
+                ko: "중증 장애",
+                en: "Persons with Severe Disabilities",
+                zh: "重度残疾人",
+                vi: "Người khuyết tật nặng",
+                id: "Penyandang disabilitas berat",
+                hi: "गंभीर दिव्यांग व्यक्ति",
+                tl: "Mga taong may malubhang kapansanan",
+                mn: "Хүнд хэлбэрийн хөгжлийн бэрхшээлтэй иргэн",
+                ru: "Лица с тяжёлой инвалидностью",
+                fr: "Personnes en situation de handicap lourd"
+            },
+            {
+                key: "c2_4",
+                ko: "만 70세 이상",
+                en: "Seniors Aged 70 or Older",
+                zh: "满70周岁以上老人",
+                vi: "Người từ 70 tuổi trở lên",
+                id: "Lansia berusia 70 tahun ke atas",
+                hi: "70 वर्ष या उससे अधिक आयु के वरिष्ठ नागरिक",
+                tl: "Nasa edad 70 pataas",
+                mn: "70 ба түүнээс дээш насны ахмад",
+                ru: "Лица в возрасте 70 лет и старше",
+                fr: "Personnes âgées de 70 ans et plus"
+            },
+            {
+                key: "c2_5",
+                ko: "긴급 병원 치료 대상자",
+                en: "Urgent Medical Treatment Patients",
+                zh: "紧急医院治疗对象",
+                vi: "Người cần điều trị y tế khẩn cấp",
+                id: "Pasien yang memerlukan perawatan medis darurat",
+                hi: "आपातकालीन चिकित्सा उपचार वाले रोगी",
+                tl: "Nangangailangan ng agarang medikal na lunas",
+                mn: "Яаралтай эмнэлгийн тусламж шаардлагатай иргэн",
+                ru: "Лица, нуждающиеся в срочной медицинской помощи",
+                fr: "Patients nécessitant un traitement médical urgent"
+            }
+        ];
+
+        /**
+         * 3단계: 방문예약이 필요하지 않은 업무 & 한시적 방문예약 예외 업무
+         */
+        const TASK_CATEGORIES = [
+            {
+                id: "cat1",
+                isTemp: false,
+                title: {
+                    ko: "방문예약이 필요하지 않은 업무",
+                    en: "Services Not Requiring a Reservation",
+                    zh: "无需访问预约的业务",
+                    vi: "Thủ tục không cần đặt lịch hẹn",
+                    id: "Layanan Tanpa Perlu Janji Kunjungan",
+                    hi: "बिना अपॉइंटमेंट वाली सेवाएं",
+                    tl: "Mga Serbisyong Hindi Kailangan ng Reservation",
+                    mn: "Цаг захиалга шаардахгүй үйлчилгээ",
+                    ru: "Услуги без предварительной записи",
+                    fr: "Démarches ne nécessitant pas de rendez-vous"
+                },
+                items: [
+                    {
+                        key: "c1_1",
+                        ko: "출국기한 유예자 기간연장",
+                        en: "Extension of Departure Period (Grace Period)",
+                        zh: "出境期限宽限者延期",
+                        vi: "Gia hạn thời gian hoãn xuất cảnh",
+                        id: "Perpanjangan masa penangguhan keberangkatan",
+                        hi: "प्रस्थान अवधि (ग्रेस पीरियड) का विस्तार",
+                        tl: "Extension ng panahon ng pag-alis (Grace Period)",
+                        mn: "Хилээр гарах хугацаа хойшлуулсан иргэний сунгалт",
+                        ru: "Продление срока отсрочки выезда",
+                        fr: "Prolongation du délai de grâce de départ"
+                    },
+                    {
+                        key: "c1_2",
+                        ko: "당일 체류기간 만료자 기간연장",
+                        en: "Extension of Stay Expiring Today",
+                        zh: "当日滞留期满者延期",
+                        vi: "Gia hạn lưu trú hết hạn ngay hôm nay",
+                        id: "Perpanjangan izin tinggal yang berakhir hari ini",
+                        hi: "आज समाप्त हो रही प्रवास अवधि का विस्तार",
+                        tl: "Extension ng pananatili na mag-e-expire ngayon",
+                        mn: "Өнөөдөр оршин суух хугацаа нь дуусах иргэний сунгалт",
+                        ru: "Продление пребывания, истекающего сегодня",
+                        fr: "Prolongation de séjour expirant aujourd'hui"
+                    },
+                    {
+                        key: "c1_3",
+                        ko: "여권변경신고, 체류지변경신고, 거소이전신고 등",
+                        en: "Passport Info Change, Address Change, Residence Transfer, etc.",
+                        zh: "护照变更申报、滞留地变更申报、居所迁移申报等",
+                        vi: "Khai báo đổi hộ chiếu, đổi địa chỉ cư trú, chuyển nơi ở, v.v.",
+                        id: "Laporan perubahan paspor, alamat tinggal, pindah domisili, dll.",
+                        hi: "पासपोर्ट बदलाव, पता परिवर्तन, निवास स्थानांतरण रिपोर्ट आदि",
+                        tl: "Pag-ulat ng bagong pasaporte, paglipat ng tirahan, atbp.",
+                        mn: "Паспорт, оршин суух хаяг өөрчилсний бүртгэл г.м",
+                        ru: "Уведомление о смене паспорта, адреса проживания и др.",
+                        fr: "Déclaration de changement de passeport, d'adresse ou de domicile, etc."
+                    },
+                    {
+                        key: "c1_4",
+                        ko: "고용변동신고",
+                        en: "Report of Change in Employment",
+                        zh: "雇佣变动申报",
+                        vi: "Khai báo thay đổi tình trạng việc làm",
+                        id: "Laporan perubahan ketenagakerjaan",
+                        hi: "रोज़गार में बदलाव की रिपोर्ट",
+                        tl: "Pag-ulat ng pagbabago sa trabaho (Employment)",
+                        mn: "Хөдөлмөр эрхлэлтийн өөрчлөлтийн бүртгэл",
+                        ru: "Уведомление об изменении условий трудоустройства",
+                        fr: "Déclaration de changement de situation professionnelle"
+                    },
+                    {
+                        key: "c1_5",
+                        ko: "외국인등록증·거소신고증 재발급",
+                        en: "Reissuance of Residence Card (ARC) / Overseas Korean Card",
+                        zh: "外国人登录证·居所申报证补发",
+                        vi: "Cấp lại thẻ đăng ký người nước ngoài / thẻ cư trú kiều bào",
+                        id: "Penerbitan ulang Kartu Registrasi (ARC) / Kartu Domisili",
+                        hi: "विदेशी पंजीकरण कार्ड (ARC) / निवास कार्ड का पुनः जारी होना",
+                        tl: "Reissuance ng Residence Card (ARC) / Overseas Korean Card",
+                        mn: "Гадаадын иргэний үнэмлэх (ARC) дахин авах",
+                        ru: "Перевыпуск ID-карты иностранца (ARC) / карты соотечественника",
+                        fr: "Renouvellement / réémission de carte de résident (ARC / F-4)"
+                    },
+                    {
+                        key: "c1_6",
+                        ko: "허가기한 도과자",
+                        en: "Expired Permit Period (Overstayed)",
+                        zh: "许可期限逾期者",
+                        vi: "Người quá hạn thời gian cho phép",
+                        id: "Melewati batas masa izin tinggal",
+                        hi: "अनुमति अवधि समाप्त हो चुके व्यक्ति (ओवरस्टे)",
+                        tl: "Lumampas na sa pinahihintulutang panahon (Overstayed)",
+                        mn: "Зөвшөөрлийн хугацаа хэтэрсэн иргэн",
+                        ru: "Лица с истёкшим сроком разрешения (просрочка)",
+                        fr: "Dépassement de la durée de séjour autorisée"
+                    },
+                    {
+                        key: "c1_7",
+                        ko: "신고기한 도과자",
+                        en: "Expired Reporting Deadline",
+                        zh: "申报期限逾期者",
+                        vi: "Người quá hạn khai báo",
+                        id: "Melewati batas waktu pelaporan",
+                        hi: "रिपोर्टिंग की समय-सीमा पार कर चुके व्यक्ति",
+                        tl: "Lumampas sa takdang araw ng pag-ulat",
+                        mn: "Мэдэгдэх хугацаа хэтэрсэн иргэн",
+                        ru: "Лица, пропустившие срок уведомления",
+                        fr: "Dépassement du délai de déclaration"
+                    },
+                    {
+                        key: "c1_8",
+                        ko: "외국인등록사실증명/거소사실증명 발급",
+                        en: "Certificate of Alien Registration / Domestic Residence Report",
+                        zh: "外国人登录事实证明/居所事实证明签发",
+                        vi: "Cấp giấy xác nhận đăng ký người nước ngoài / xác nhận cư trú",
+                        id: "Penerbitan Surat Keterangan Registrasi Orang Asing / Domisili",
+                        hi: "विदेशी पंजीकरण प्रमाणपत्र / घरेलू निवास प्रमाणपत्र जारी करना",
+                        tl: "Pagkuha ng Certificate of Alien Registration / Residence Report",
+                        mn: "Гадаадын иргэний бүртгэлийн лавлагаа авах",
+                        ru: "Выдача справки о регистрации иностранца / месте жительства",
+                        fr: "Délivrance d'attestation d'enregistrement étranger / de domicile"
+                    },
+                    {
+                        key: "c1_9",
+                        ko: "출입국사실증명 발급",
+                        en: "Certificate of Entry & Exit",
+                        zh: "出入境事实证明签发",
+                        vi: "Cấp giấy xác nhận xuất nhập cảnh",
+                        id: "Penerbitan Surat Keterangan Keluar Masuk (Entry & Exit)",
+                        hi: "प्रवेश एवं प्रस्थान प्रमाणपत्र (Entry & Exit) जारी करना",
+                        tl: "Pagkuha ng Certificate of Entry & Exit",
+                        mn: "Хилээр орсон гарсан лавлагаа авах",
+                        ru: "Выдача справки о пересечении границы (въезд/выезд)",
+                        fr: "Délivrance d'attestation d'entrées et de sorties"
+                    },
+                    {
+                        key: "c1_10",
+                        ko: "등록증 수령",
+                        en: "Residence Card (ARC) Pickup",
+                        zh: "领取外国人登录证",
+                        vi: "Nhận thẻ đăng ký người nước ngoài (ARC)",
+                        id: "Pengambilan Kartu Registrasi (ARC)",
+                        hi: "पंजीकरण कार्ड (ARC) प्राप्त करना",
+                        tl: "Pagkuha (Pickup) ng Residence Card (ARC)",
+                        mn: "Гадаадын иргэний үнэмлэх гардан авах",
+                        ru: "Получение готовой ID-карты (ARC)",
+                        fr: "Retrait de la carte de résident (ARC)"
+                    },
+                    {
+                        key: "c1_11",
+                        ko: "투자이민 사전심사",
+                        en: "Immigrant Investor Preliminary Screening",
+                        zh: "投资移民事前审查",
+                        vi: "Thẩm định sơ bộ đầu tư nhập cư",
+                        id: "Pemeriksaan awal imigrasi investasi",
+                        hi: "निवेशक आव्रजन प्रारंभिक जांच",
+                        tl: "Immigrant Investor Preliminary Screening",
+                        mn: "Хөрөнгө оруулалтын цагаачлалын урьдчилсан шалгалт",
+                        ru: "Предварительная проверка по инвестиционной иммиграции",
+                        fr: "Examen préalable d'immigration d'investissement",
+                        badgeTone: "blue",
+                        badge: {
+                            ko: "현장 안내",
+                            en: "On-site Guide",
+                            zh: "现场引导",
+                            vi: "Hướng dẫn tại chỗ",
+                            id: "Panduan Lokasi",
+                            hi: "ऑन-साइट मार्गदर्शन",
+                            tl: "Gabay sa Lugar",
+                            mn: "Газар дээрх чиглүүлэг",
+                            ru: "Помощь в зале",
+                            fr: "Orientation sur place"
+                        }
+                    },
+                    {
+                        key: "c1_12",
+                        ko: "정보공개청구",
+                        en: "Information Disclosure Request",
+                        zh: "信息公开申请",
+                        vi: "Yêu cầu công khai thông tin",
+                        id: "Permohonan keterbukaan informasi",
+                        hi: "सूचना प्रकटीकरण अनुरोध",
+                        tl: "Kahilingan para sa pagsisiwalat ng impormasyon",
+                        mn: "Мэдээлэл нээлттэй болгох хүсэлт",
+                        ru: "Запрос на раскрытие информации",
+                        fr: "Demande d'accès à l'information administrative"
+                    },
+                    {
+                        key: "c1_13",
+                        ko: "부동산등기용등록번호 발급",
+                        en: "Real Estate Registration Number Issuance",
+                        zh: "不动产登记用登录号签发",
+                        vi: "Cấp mã số đăng ký bất động sản",
+                        id: "Penerbitan nomor registrasi pendaftaran properti",
+                        hi: "अचल संपत्ति पंजीकरण संख्या जारी करना",
+                        tl: "Pagkuha ng Real Estate Registration Number",
+                        mn: "Үл хөдлөх хөрөнгийн бүртгэлийн дугаар авах",
+                        ru: "Выдача регистрационного номера для недвижимости",
+                        fr: "Délivrance de numéro d'enregistrement immobilier"
+                    },
+                    {
+                        key: "c1_14",
+                        ko: "모바일 신분증 발급",
+                        en: "Mobile Residence Card (ID) Issuance",
+                        zh: "手机身份证（移动登录证）签发",
+                        vi: "Cấp thẻ căn cước / thẻ cư trú di động",
+                        id: "Penerbitan kartu identitas (ID) seluler",
+                        hi: "मोबाइल पहचान पत्र (Mobile ID) जारी करना",
+                        tl: "Pagkuha ng Mobile Residence Card (ID)",
+                        mn: "Мобайл үнэмлэх (цахим ID) авах",
+                        ru: "Оформление мобильного удостоверения личности (Mobile ID)",
+                        fr: "Délivrance de carte d'identité mobile (Mobile ID)"
+                    },
+                    {
+                        key: "c1_15",
+                        ko: "등록증에 날짜/주소 인쇄",
+                        en: "Printing Date/Address on Residence Card",
+                        zh: "在登录证上打印日期/地址",
+                        vi: "In ngày tháng / địa chỉ lên thẻ cư trú",
+                        id: "Cetak tanggal/alamat pada kartu registrasi",
+                        hi: "पंजीकरण कार्ड पर तिथि/पता प्रिंट कराना",
+                        tl: "Pag-print ng petsa/tirahan sa Residence Card",
+                        mn: "Үнэмлэх дээр огноо/хаяг хэвлүүлэх",
+                        ru: "Печать даты/адреса на обратной стороне ID-карты",
+                        fr: "Impression de la date ou de l'adresse sur la carte de résident"
+                    }
+                ]
+            },
+            {
+                id: "cat3",
+                isTemp: true,
+                title: {
+                    ko: "한시적 방문예약 예외 업무",
+                    en: "Temporary Reservation-Exempt Services",
+                    zh: "临时免预约例外业务",
+                    vi: "Thủ tục tạm thời miễn đặt lịch hẹn",
+                    id: "Layanan Pengecualian Janji Sementara",
+                    hi: "अस्थायी रूप से अपॉइंटमेंट-मुक्त सेवाएं",
+                    tl: "Mga Pansamantalang Exempted na Serbisyo",
+                    mn: "Цаг захиалгаас түр чөлөөлсөн үйлчилгээ",
+                    ru: "Услуги с временным освобождением от записи",
+                    fr: "Démarches temporairement dispensées de rendez-vous"
+                },
+                items: [
+                    {
+                        key: "c3_1",
+                        ko: "외국인등록(외국인등록증 또는 거소신고증 발급)",
+                        en: "Foreigner Registration (Issuance of ARC or Residence Card)",
+                        zh: "外国人登录（外国人登录证或居所申报证签发）",
+                        vi: "Đăng ký người nước ngoài (cấp thẻ ARC hoặc thẻ cư trú)",
+                        id: "Registrasi orang asing (penerbitan ARC atau Kartu Domisili)",
+                        hi: "विदेशी पंजीकरण (ARC या निवास कार्ड जारी करना)",
+                        tl: "Foreigner Registration (pagkuha ng ARC o Residence Card)",
+                        mn: "Гадаадын иргэний бүртгэл (ARC үнэмлэх анх удаа авах)",
+                        ru: "Регистрация иностранца (оформление ARC или карты соотечественника)",
+                        fr: "Enregistrement étranger (délivrance de carte ARC ou F-4)"
+                    },
+                    {
+                        key: "c3_2",
+                        ko: "근무처 변경",
+                        en: "Change of Workplace",
+                        zh: "变更工作单位",
+                        vi: "Thay đổi nơi làm việc",
+                        id: "Perubahan tempat kerja",
+                        hi: "कार्यस्थल परिवर्तन",
+                        tl: "Pagpapalit ng lugar ng trabaho",
+                        mn: "Ажлын газар өөрчлөх",
+                        ru: "Смена места работы",
+                        fr: "Changement de lieu de travail"
+                    }
+                ]
+            },
+            {
+                id: "cat4",
+                isTemp: false,
+                title: {
+                    ko: "상담 및 현장 확인",
+                    en: "Consultation & Counter Check",
+                    zh: "咨询及现场确认",
+                    vi: "Tư vấn & Xác nhận tại chỗ",
+                    id: "Konsultasi & Pemeriksaan Loket",
+                    hi: "परामर्श और काउंटर जांच",
+                    tl: "Konsultasyon at Pagsusuri sa Counter",
+                    mn: "Зөвлөгөө ба газар дээрх шалгалт",
+                    ru: "Консультация и проверка на месте",
+                    fr: "Consultation et vérification au guichet"
+                },
+                items: [
+                    {
+                        key: "c4_1",
+                        ko: "간단한 상담",
+                        en: "Quick Consultation",
+                        zh: "简单咨询",
+                        vi: "Tư vấn đơn giản",
+                        id: "Konsultasi singkat",
+                        hi: "सामान्य परामर्श",
+                        tl: "Simpleng konsultasyon",
+                        mn: "Энгийн зөвлөгөө",
+                        ru: "Простая консультация",
+                        fr: "Consultation simple",
+                        badgeTone: "blue",
+                        badge: {
+                            ko: "당일 만료 번호표",
+                            en: "Same-day Ticket",
+                            zh: "当日过期号码牌",
+                            vi: "Số thứ tự trong ngày",
+                            id: "Tiket Hari Ini",
+                            hi: "आज का टोकन",
+                            tl: "Same-day Ticket",
+                            mn: "Өдрийн дугаар",
+                            ru: "Талон на сегодня",
+                            fr: "Ticket du jour"
+                        }
+                    },
+                    {
+                        key: "c4_2",
+                        ko: "하이코리아 방문예약 오류",
+                        en: "HiKorea Reservation Error",
+                        zh: "HiKorea 预约系统故障",
+                        vi: "Lỗi đặt lịch hẹn HiKorea",
+                        id: "Error janji kunjungan HiKorea",
+                        hi: "HiKorea बुकिंग त्रुटि",
+                        tl: "HiKorea Reservation Error",
+                        mn: "HiKorea цаг захиалгын алдаа",
+                        ru: "Ошибка записи на HiKorea",
+                        fr: "Erreur de réservation sur HiKorea",
+                        badgeTone: "amber",
+                        badge: {
+                            ko: "창구 2차 확인",
+                            en: "Counter Check",
+                            zh: "窗口二次确认",
+                            vi: "Kiểm tra lần 2 tại quầy",
+                            id: "Cek di Loket",
+                            hi: "काउंटर पर जांच",
+                            tl: "Susuriin sa Counter",
+                            mn: "Цонхоор шалгах",
+                            ru: "Проверка в окне",
+                            fr: "Vérification au guichet"
+                        }
+                    }
+                ]
+            }
+        ];
+        const PRE_SCREEN_ID = "c1_11";
+        const CONSULT_ID = "c4_1";
+        const HIKOREA_ERROR_ID = "c4_2";
+
+        /**
+         * 하이코리아 관련 법령 안내 데이터
+         */
+        const HIKOREA_LAWS = [
+            {
+                id: "law_immigration",
+                url: "https://www.law.go.kr/법령/출입국관리법",
+                tag: {
+                    ko: "기본법",
+                    en: "Core Act",
+                    zh: "基本法",
+                    vi: "Luật cơ bản",
+                    id: "UU Pokok",
+                    hi: "मूल कानून",
+                    tl: "Pangunahing Batas",
+                    mn: "Үндсэн хууль",
+                    ru: "Основной закон",
+                    fr: "Loi cadre"
+                },
+                title: {
+                    ko: "출입국관리법 (체류허가·외국인등록·신고 기한)",
+                    en: "Immigration Act (Stay Permits, Registration & Reporting)",
+                    zh: "出入境管理法（滞留许可·外国人登录·申报期限）",
+                    vi: "Luật Quản lý Xuất nhập cảnh (Lưu trú, đăng ký & thời hạn khai báo)",
+                    id: "UU Keimigrasian (Izin Tinggal, Registrasi & Batas Pelaporan)",
+                    hi: "आव्रजन अधिनियम (प्रवास अनुमति, पंजीकरण और रिपोर्टिंग अवधि)",
+                    tl: "Immigration Act (Permit ng Pananatili, Rehistrasyon at Pag-ulat)",
+                    mn: "Цагаачлалын тухай хууль (Оршин суух зөвшөөрөл, бүртгэл, хугацаа)",
+                    ru: "Закон об иммиграционном контроле (пребывание, регистрация, сроки)",
+                    fr: "Loi sur l'immigration (séjour, enregistrement et délais de déclaration)"
+                },
+                articles: {
+                    ko: [
+                        "제25조(체류기간 연장허가): 체류기간을 초과하여 계속 체류하려는 외국인은 기간 만료 전 연장허가를 받아야 합니다.",
+                        "제31조(외국인등록): 입국일로부터 90일을 초과하여 체류하려는 외국인은 90일 이내에 외국인등록을 해야 합니다.",
+                        "제35조·제36조(등록사항·체류지 변경신고): 여권 변경 또는 체류지 이전 시 사유 발생일로부터 15일 이내에 신고해야 합니다."
+                    ],
+                    en: [
+                        "Art. 25 (Extension of Stay): Foreigners intending to stay beyond their permitted period must apply for an extension before expiration.",
+                        "Art. 31 (Foreigner Registration): Foreigners staying over 90 days must register within 90 days of entry.",
+                        "Art. 35 & 36 (Change Reporting): Changes in passport info or residence address must be reported within 15 days."
+                    ],
+                    zh: [
+                        "第25条（滞留期延长许可）：拟超过滞留期继续滞留的外国人，须在期满前申请延期许可。",
+                        "第31条（外国人登录）：入境后拟滞留超过90天的外国人，须自入境日起90日内办理外国人登录。",
+                        "第35·36条（变更申报）：护照信息或滞留地变更时，须自变更之日起15日内申报。"
+                    ],
+                    vi: [
+                        "Điều 25 (Gia hạn lưu trú): Người nước ngoài muốn lưu trú quá thời hạn phải xin gia hạn trước khi hết hạn.",
+                        "Điều 31 (Đăng ký người nước ngoài): Người lưu trú trên 90 ngày phải đăng ký trong vòng 90 ngày kể từ ngày nhập cảnh.",
+                        "Điều 35 & 36 (Khai báo thay đổi): Khi đổi hộ chiếu hoặc chuyển địa chỉ cư trú, phải khai báo trong vòng 15 ngày."
+                    ],
+                    id: [
+                        "Pasal 25 (Perpanjangan Izin Tinggal): Orang asing yang ingin tinggal melebihi masa izin harus mengajukan perpanjangan sebelum habis.",
+                        "Pasal 31 (Registrasi Orang Asing): Orang asing yang tinggal lebih dari 90 hari wajib mendaftar dalam 90 hari sejak kedatangan.",
+                        "Pasal 35 & 36 (Laporan Perubahan): Perubahan data paspor atau alamat tempat tinggal harus dilaporkan dalam 15 hari."
+                    ],
+                    hi: [
+                        "अनुच्छेद 25 (प्रवास विस्तार): अनुमत अवधि से अधिक रुकने वाले विदेशियों को अवधि समाप्त होने से पहले विस्तार अनुमति लेनी होती है।",
+                        "अनुच्छेद 31 (विदेशी पंजीकरण): 90 दिनों से अधिक रुकने वाले विदेशियों को प्रवेश के 90 दिनों के भीतर पंजीकरण कराना अनिवार्य है।",
+                        "अनुच्छेद 35 व 36 (बदलाव रिपोर्ट): पासपोर्ट या पते में बदलाव होने पर 15 दिनों के भीतर सूचना देनी होती है।"
+                    ],
+                    tl: [
+                        "Art. 25 (Extension ng Pananatili): Ang dayuhang nais manatili nang mas matagal ay dapat mag-apply ng extension bago mag-expire.",
+                        "Art. 31 (Foreigner Registration): Ang mananatili nang higit sa 90 araw ay dapat magparehistro sa loob ng 90 araw mula pagdating.",
+                        "Art. 35 & 36 (Pag-ulat ng Pagbabago): Ang pagbabago sa pasaporte o tirahan ay dapat iulat sa loob ng 15 araw."
+                    ],
+                    mn: [
+                        "25-р зүйл (Оршин суух хугацаа сунгах): Хугацаанаас хэтрүүлэн оршин суух гадаадын иргэн хугацаа дуусахаас өмнө сунгалт хийлгэнэ.",
+                        "31-р зүйл (Гадаадын иргэний бүртгэл): 90 хоногоос дээш хугацаагаар оршин суух бол хилээр орсноос хойш 90 хоногийн дотор бүртгүүлнэ.",
+                        "35, 36-р зүйл (Өөрчлөлт мэдэгдэх): Паспорт эсвэл оршин суух хаяг өөрчлөгдсөнөөс хойш 15 хоногийн дотор мэдэгдэх үүрэгтэй."
+                    ],
+                    ru: [
+                        "Ст. 25 (Продление пребывания): Иностранцы, желающие остаться сверх разрешённого срока, должны подать на продление до его истечения.",
+                        "Ст. 31 (Регистрация иностранцев): При пребывании более 90 дней необходимо зарегистрироваться в течение 90 дней с даты въезда.",
+                        "Ст. 35 и 36 (Уведомление об изменениях): Об изменении данных паспорта или адреса нужно сообщить в течение 15 дней."
+                    ],
+                    fr: [
+                        "Art. 25 (Prolongation de séjour) : Tout étranger souhaitant rester au-delà de la durée autorisée doit demander une prolongation avant l'expiration.",
+                        "Art. 31 (Enregistrement étranger) : Tout étranger séjournant plus de 90 jours doit s'enregistrer dans les 90 jours suivant son entrée.",
+                        "Art. 35 et 36 (Déclaration de changement) : Tout changement de passeport ou d'adresse doit être déclaré dans un délai de 15 jours."
+                    ]
+                }
+            },
+            {
+                id: "law_rule",
+                url: "https://www.law.go.kr/법령/출입국관리법시행규칙",
+                tag: {
+                    ko: "시행규칙",
+                    en: "Rule",
+                    zh: "施行规则",
+                    vi: "Quy tắc thi hành",
+                    id: "Aturan Pelaksana",
+                    hi: "प्रवर्तन नियम",
+                    tl: "Panuntunan",
+                    mn: "Хэрэгжүүлэх журам",
+                    ru: "Правила",
+                    fr: "Règlement"
+                },
+                title: {
+                    ko: "출입국관리법 시행령·시행규칙 (민원 접수 및 신고)",
+                    en: "Enforcement Decree & Rule (Application Procedures)",
+                    zh: "出入境管理法施行令·施行规则（民愿受理及申报）",
+                    vi: "Nghị định & Quy tắc thi hành Luật Xuất nhập cảnh (Thủ tục hồ sơ)",
+                    id: "Peraturan Pelaksanaan UU Keimigrasian (Prosedur Permohonan)",
+                    hi: "आव्रजन अधिनियम प्रवर्तन आदेश एवं नियम (आवेदन प्रक्रिया)",
+                    tl: "Enforcement Decree at Rule (Mga Pamamaraan ng Aplikasyon)",
+                    mn: "Цагаачлалын хуулийн хэрэгжүүлэх журам (Өргөдөл, бүртгэл)",
+                    ru: "Постановление и правила применения закона (порядок подачи)",
+                    fr: "Décret et règlement d'application (procédures de demande)"
+                },
+                articles: {
+                    ko: [
+                        "체류자격 변경·연장 등 각종 민원은 통합신청서와 체류자격별 구비서류를 갖추어 관할 출입국·외국인관서에 신청해야 합니다.",
+                        "시행규칙 제47조·제49조의2: 영리활동 종사 외국인은 직업·소득 등 취업정보 변동 시 15일 이내에 신고해야 합니다."
+                    ],
+                    en: [
+                        "Stay-related applications must be submitted with the integrated application form and required documents to the competent immigration office.",
+                        "Art. 47 & 49-2 (Enforcement Rule): Foreigners engaged in employment must report changes in occupation or income within 15 days."
+                    ],
+                    zh: [
+                        "滞留资格变更、延期等业务须备齐综合申请表及相应材料，向管辖出入境·外国人官署申请。",
+                        "施行规则第47·49条之2：从事营利活动的外国人，如职业或收入等就业信息发生变动，须在15日内申报。"
+                    ],
+                    vi: [
+                        "Các thủ tục liên quan đến lưu trú phải nộp kèm đơn tổng hợp và đầy đủ giấy tờ theo diện visa tại cơ quan xuất nhập cảnh có thẩm quyền.",
+                        "Điều 47 & 49-2 (Quy tắc thi hành): Người nước ngoài làm việc phải khai báo trong vòng 15 ngày nếu có thay đổi về nghề nghiệp hoặc thu nhập."
+                    ],
+                    id: [
+                        "Permohonan terkait izin tinggal wajib diajukan dengan formulir terpadu dan dokumen persyaratan ke kantor imigrasi berwenang.",
+                        "Pasal 47 & 49-2: Orang asing yang bekerja wajib melaporkan perubahan pekerjaan atau penghasilan dalam waktu 15 hari."
+                    ],
+                    hi: [
+                        "प्रवास से जुड़े आवेदन एकीकृत आवेदन पत्र और आवश्यक दस्तावेज़ों के साथ संबंधित आव्रजन कार्यालय में जमा करने होते हैं।",
+                        "नियम 47 व 49-2: रोज़गार में संलग्न विदेशियों को व्यवसाय या आय में बदलाव होने पर 15 दिनों के भीतर रिपोर्ट करनी होती है।"
+                    ],
+                    tl: [
+                        "Ang mga aplikasyon sa pananatili ay dapat isumite kasama ang integrated application form at mga kinakailangang dokumento sa kaukulang opisina.",
+                        "Art. 47 & 49-2: Ang mga dayuhang nagtatrabaho ay dapat mag-ulat ng pagbabago sa trabaho o kita sa loob ng 15 araw."
+                    ],
+                    mn: [
+                        "Оршин суух ангилал өөрчлөх, сунгах өргөдлийг нэгдсэн маягт болон холбогдох материалын хамт харьяа цагаачлалын албанд өгнө.",
+                        "Журмын 47, 49-2-р зүйл: Хөдөлмөр эрхэлж буй гадаадын иргэн ажил мэргэжил, орлогын өөрчлөлтөө 15 хоногийн дотор мэдэгдэнэ."
+                    ],
+                    ru: [
+                        "Заявления по вопросам пребывания подаются в компетентное иммиграционное управление с единой анкетой и пакетом документов.",
+                        "Ст. 47 и 49-2 Правил: Работающие иностранцы обязаны сообщать об изменении профессии или дохода в течение 15 дней."
+                    ],
+                    fr: [
+                        "Les demandes relatives au séjour doivent être déposées auprès du bureau d'immigration compétent avec le formulaire intégré et les pièces requises.",
+                        "Art. 47 et 49-2 du règlement : Les étrangers exerçant une activité professionnelle doivent déclarer tout changement d'emploi ou de revenu sous 15 jours."
+                    ]
+                }
+            },
+            {
+                id: "law_overseas",
+                url: "https://www.law.go.kr/법령/재외동포의출입국과법적지위에관한법률",
+                tag: {
+                    ko: "재외동포",
+                    en: "F-4",
+                    zh: "在外同胞",
+                    vi: "Kiều bào F-4",
+                    id: "F-4",
+                    hi: "प्रवासी कोरियाई",
+                    tl: "F-4",
+                    mn: "Гадаад дахь солонгос",
+                    ru: "Соотечественники F-4",
+                    fr: "Coréens d'outre-mer F-4"
+                },
+                title: {
+                    ko: "재외동포의 출입국과 법적 지위에 관한 법률 (거소신고 등)",
+                    en: "Act on the Immigration and Legal Status of Overseas Koreans",
+                    zh: "关于在外同胞出入境及法律地位的法律（居所申报等）",
+                    vi: "Luật Xuất nhập cảnh và Địa vị pháp lý của kiều bào Hàn Quốc",
+                    id: "UU Keimigrasian dan Status Hukum Warga Korea Perantauan (F-4)",
+                    hi: "प्रवासी कोरियाई लोगों के आव्रजन और कानूनी स्थिति पर अधिनियम",
+                    tl: "Batas sa Imigrasyon at Legal na Katayuan ng Overseas Koreans",
+                    mn: "Гадаадад оршин суугаа солонгосчуудын эрх зүйн байдлын хууль",
+                    ru: "Закон о правовом статусе зарубежных соотечественников (F-4)",
+                    fr: "Loi sur le statut juridique des Coréens d'outre-mer (F-4)"
+                },
+                articles: {
+                    ko: [
+                        "제6조(국내거소신고): 재외동포(F-4) 체류자격으로 입국한 외국국적동포는 국내거소신고를 할 수 있습니다.",
+                        "제10조(체류기간 등): 재외동포 체류자격 부여·연장 및 거소이전 신고 절차를 규정하고 있습니다."
+                    ],
+                    en: [
+                        "Art. 6 (Domestic Residence Report): Overseas Koreans entering with F-4 status may register their domestic residence.",
+                        "Art. 10 (Period of Stay): Regulates granting/extending Overseas Korean status and residence transfer reporting."
+                    ],
+                    zh: [
+                        "第6条（国内居所申报）：持在外同胞(F-4)资格入境的外国国籍同胞可办理国内居所申报。",
+                        "第10条（滞留期限等）：规定了在外同胞资格授予、延期及居所迁移申报程序。"
+                    ],
+                    vi: [
+                        "Điều 6 (Khai báo cư trú trong nước): Kiều bào mang quốc tịch nước ngoài nhập cảnh diện F-4 có thể làm thủ tục đăng ký cư trú.",
+                        "Điều 10 (Thời hạn lưu trú): Quy định về cấp/gia hạn tư cách F-4 và thủ tục khai báo chuyển nơi cư trú."
+                    ],
+                    id: [
+                        "Pasal 6 (Laporan Domisili): Warga keturunan Korea pemegang visa F-4 dapat mendaftarkan domisili domestik.",
+                        "Pasal 10 (Masa Tinggal): Mengatur pemberian/perpanjangan status F-4 dan pelaporan pindah domisili."
+                    ],
+                    hi: [
+                        "अनुच्छेद 6 (घरेलू निवास रिपोर्ट): F-4 वीज़ा पर प्रवेश करने वाले प्रवासी कोरियाई अपना घरेलू निवास पंजीकृत करा सकते हैं।",
+                        "अनुच्छेद 10 (प्रवास अवधि): यह F-4 स्थिति प्रदान करने, विस्तार और निवास परिवर्तन की रिपोर्टिंग प्रक्रिया तय करता है।"
+                    ],
+                    tl: [
+                        "Art. 6 (Domestic Residence Report): Ang Overseas Koreans na may F-4 status ay maaaring magparehistro ng lokal na tirahan.",
+                        "Art. 10 (Panahon ng Pananatili): Nagtatakda ng pagbibigay/extension ng F-4 status at pag-ulat ng paglipat ng tirahan."
+                    ],
+                    mn: [
+                        "6-р зүйл (Дотоодын оршин суух бүртгэл): F-4 ангиллаар ирсэн гадаадын иргэншилтэй солонгосчууд оршин суух бүртгэл хийлгэж болно.",
+                        "10-р зүйл (Оршин суух хугацаа): F-4 ангилал олгох, сунгах болон хаяг шилжүүлэх бүртгэлийн журмыг зохицуулна."
+                    ],
+                    ru: [
+                        "Ст. 6 (Регистрация места жительства): Зарубежные соотечественники со статусом F-4 могут оформить регистрацию по месту жительства.",
+                        "Ст. 10 (Срок пребывания): Регулирует предоставление и продление статуса F-4, а также уведомление о смене адреса."
+                    ],
+                    fr: [
+                        "Art. 6 (Déclaration de domicile) : Les Coréens d'outre-mer entrés sous statut F-4 peuvent enregistrer leur domicile en Corée.",
+                        "Art. 10 (Durée de séjour) : Régit l'attribution et la prolongation du statut F-4 ainsi que la déclaration de changement de domicile."
+                    ]
+                }
+            },
+            {
+                id: "law_hikorea_guide",
+                url: "https://www.hikorea.go.kr",
+                tag: {
+                    ko: "운영지침",
+                    en: "Guide",
+                    zh: "运营指南",
+                    vi: "Hướng dẫn",
+                    id: "Panduan",
+                    hi: "दिशानिर्देश",
+                    tl: "Gabay",
+                    mn: "Удирдамж",
+                    ru: "Правила HiKorea",
+                    fr: "Règles HiKorea"
+                },
+                title: {
+                    ko: "하이코리아 방문예약제 및 전자민원 이용 규정",
+                    en: "HiKorea Visit Reservation & e-Application Guidelines",
+                    zh: "HiKorea 访问预约制及电子民愿使用规定",
+                    vi: "Quy định đặt lịch hẹn thăm & dịch vụ công trực tuyến HiKorea",
+                    id: "Panduan Janji Kunjungan & Layanan Elektronik (e-Application) HiKorea",
+                    hi: "HiKorea विज़िट अपॉइंटमेंट एवं ई-आवेदन (e-Application) दिशानिर्देश",
+                    tl: "Mga Gabay sa HiKorea Visit Reservation at e-Application",
+                    mn: "HiKorea цаг захиалга ба цахим үйлчилгээний журам",
+                    ru: "Правила записи на приём и электронных заявлений HiKorea",
+                    fr: "Règlement des rendez-vous et démarches en ligne HiKorea"
+                },
+                articles: {
+                    ko: [
+                        "원칙적으로 관할 출입국·외국인관서 방문 전 하이코리아에서 사전 예약 후 방문해야 하며, 당일 예약 및 당일 취소는 불가합니다.",
+                        "체류기간 연장, 체류지 변경 등 일부 민원은 방문 없이 하이코리아 '전자민원'으로 온라인 신청이 가능합니다.",
+                        "타인의 여권번호·외국인등록번호 등 개인정보로 방문예약을 선점할 경우 관련 법령에 따라 처벌받을 수 있습니다."
+                    ],
+                    en: [
+                        "Advance reservation via HiKorea is required before visiting your competent office. Same-day booking or cancellation is not permitted.",
+                        "Selected services (stay extension, address change, etc.) can be submitted online via HiKorea e-Application without visiting.",
+                        "Booking reservations using another person's passport or ARC details may result in legal penalties."
+                    ],
+                    zh: [
+                        "原则上前往管辖官署前须在 HiKorea 提前预约，不支持当日预约及当日取消。",
+                        "滞留期延长、滞留地变更等部分业务可通过 HiKorea '电子民愿' 在线申请，无需亲自到访。",
+                        "盗用他人护照号或外国人登录号抢占预约名额的，将依法追究法律责任。"
+                    ],
+                    vi: [
+                        "Về nguyên tắc phải đặt lịch hẹn trước trên HiKorea trước khi đến cơ quan có thẩm quyền; không hỗ trợ đặt hoặc hủy trong ngày.",
+                        "Một số thủ tục như gia hạn lưu trú, đổi địa chỉ có thể nộp trực tuyến qua mục 'e-Application' trên HiKorea mà không cần đến trực tiếp.",
+                        "Việc dùng thông tin hộ chiếu hoặc thẻ ARC của người khác để chiếm chỗ đặt lịch có thể bị xử phạt theo pháp luật."
+                    ],
+                    id: [
+                        "Pemesanan di muka melalui HiKorea wajib dilakukan sebelum berkunjung; pemesanan atau pembatalan di hari yang sama tidak diperbolehkan.",
+                        "Beberapa layanan (perpanjangan izin tinggal, perubahan alamat, dll.) dapat diajukan secara online melalui 'e-Application' HiKorea.",
+                        "Menggunakan nomor paspor atau ARC orang lain untuk memesan jadwal dapat dikenai sanksi hukum."
+                    ],
+                    hi: [
+                        "संबंधित कार्यालय जाने से पहले HiKorea पर अग्रिम बुकिंग आवश्यक है; उसी दिन बुकिंग या रद्दीकरण की अनुमति नहीं है।",
+                        "कुछ सेवाएं (प्रवास विस्तार, पता परिवर्तन आदि) बिना कार्यालय आए HiKorea के 'e-Application' के माध्यम से ऑनलाइन की जा सकती हैं।",
+                        "किसी अन्य व्यक्ति के पासपोर्ट या ARC विवरण से बुकिंग करने पर कानूनी दंड मिल सकता है।"
+                    ],
+                    tl: [
+                        "Kailangan ng paunang reservation sa HiKorea bago bumisita; hindi pinapayagan ang same-day booking o pagkansela.",
+                        "Ang ilang serbisyo (stay extension, pagbabago ng tirahan, atbp.) ay maaaring isumite online sa HiKorea 'e-Application' nang hindi na bumibisita.",
+                        "Ang paggamit ng pasaporte o ARC ng ibang tao upang mag-book ng slot ay maaaring maparusahan sa ilalim ng batas."
+                    ],
+                    mn: [
+                        "Харьяа албанд очихын өмнө HiKorea сайтаар урьдчилан цаг захиалах шаардлагатай бөгөөд тухайн өдөртөө захиалах, цуцлах боломжгүй.",
+                        "Оршин суух хугацаа сунгах, хаяг солих зэрэг зарим үйлчилгээг биечлэн ирэлгүйгээр HiKorea 'e-Application'-аар цахимаар мэдүүлэх боломжтой.",
+                        "Бусдын паспорт, ARC мэдээллийг ашиглан цаг түрүүлж захиалбал хуулийн хариуцлага хүлээнэ."
+                    ],
+                    ru: [
+                        "Перед визитом в управление необходимо заранее записаться на HiKorea; запись или отмена в день визита невозможны.",
+                        "Ряд услуг (продление пребывания, смена адреса и др.) можно оформить онлайн через «e-Application» на HiKorea без личного визита.",
+                        "Бронирование очереди с использованием чужих паспортных данных или номера ARC влечёт ответственность по закону."
+                    ],
+                    fr: [
+                        "Une réservation préalable sur HiKorea est obligatoire avant toute visite ; la réservation ou l'annulation le jour même n'est pas autorisée.",
+                        "Certaines démarches (prolongation de séjour, changement d'adresse, etc.) peuvent être effectuées en ligne via « e-Application » sur HiKorea.",
+                        "Réserver un créneau à l'aide du passeport ou du numéro ARC d'une autre personne est passible de sanctions légales."
+                    ]
+                }
+            }
+        ];
+
+        /**
+         * 앱 전역 상태
+         */
+        let currentLang = 'ko';
+        let isLargeText = false;
+        let currentStep = 'step1'; // 'step1' | 'step2' | 'step3' | 'result'
+        let resultType = null;
+        let previousStep = 'step1';
+        const selectedExemptIds = new Set();
+        const selectedTaskIds = new Set();
+        let lastToggledId = null;
+        let idleTimeout = null;
+        let resultCountdownInterval = null;
+
+        /**
+         * 결과 유형별 자동 복귀 시간(초) 반환
+         */
+        function getResultTimerDuration(type) {
+            return type === 'need_reservation' ? 60 : 30;
+        }
+
+        /**
+         * 단계 이동
+         */
+        function goToStep(nextStep, nextResultType = null) {
+            if (nextStep === 'result' && currentStep !== 'result') {
+                previousStep = currentStep;
+            }
+
+            currentStep = nextStep;
+            resultType = nextStep === 'result' ? nextResultType : null;
+            lastToggledId = null;
+
+            clearResultTimer();
+            clearTimeout(idleTimeout);
+
+            renderApp(true);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+
+            if (currentStep === 'result') {
+                startResultTimer(getResultTimerDuration(resultType));
+                if (window.kioskRemote) window.kioskRemote.logResult();
+            } else if (currentStep === 'step2' || currentStep === 'step3') {
+                resetIdleTimer();
+            }
+        }
+
+        /**
+         * 이전 단계로 이동
+         */
+        function goBack() {
+            if (currentStep === 'step2') {
+                resetAll();
+            } else if (currentStep === 'step3') {
+                goToStep('step2');
+            } else if (currentStep === 'result') {
+                if (previousStep === 'step1') {
+                    resetAll();
+                } else {
+                    goToStep(previousStep || 'step1');
+                }
+            }
+        }
+
+        /**
+         * 전체 초기화 후 첫 화면으로 복귀
+         */
+        function resetAll() {
+            clearResultTimer();
+            clearTimeout(idleTimeout);
+            selectedExemptIds.clear();
+            selectedTaskIds.clear();
+            lastToggledId = null;
+            previousStep = 'step1';
+            currentStep = 'step1';
+            resultType = null;
+
+            renderApp(true);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        /**
+         * 현재 단계의 선택 항목만 모두 지우기
+         */
+        function clearCurrentSelections() {
+            if (currentStep === 'step2') {
+                selectedExemptIds.clear();
+            } else if (currentStep === 'step3') {
+                selectedTaskIds.clear();
+            }
+            lastToggledId = null;
+            renderApp(false);
+            resetIdleTimer();
+        }
+
+        /**
+         * 상단 헤더 및 진행률 바 렌더링
+         */
+        function renderHeader() {
+            const t = UI_TEXT[currentLang];
+            const headerLeft = document.getElementById('header-left');
+            const largeTextLabel = document.getElementById('label-large-text');
+            const langLabel = document.getElementById('current-lang-label');
+            const progressBar = document.getElementById('progress-bar');
+
+            if (largeTextLabel) largeTextLabel.textContent = t.largeText;
+
+            const activeLangObj = SUPPORTED_LANGUAGES.find((l) => l.code === currentLang);
+            if (langLabel && activeLangObj) {
+                langLabel.textContent = activeLangObj.native;
+            }
+
+            if (headerLeft) {
+                if (currentStep === 'step1') {
+                    headerLeft.innerHTML = `
+                        <span class="inline-flex items-center gap-2 h-11 sm:h-12 px-4 rounded-2xl bg-white text-toss-ink text-[15px] sm:text-[16px] font-bold shadow-[0_1px_3px_rgba(0,0,0,0.06)]">
+                            <span class="w-2.5 h-2.5 rounded-full bg-toss-blue"></span>
+                            <span>${t.topLabel}</span>
+                        </span>
+                    `;
+                } else {
+                    const stepNum = currentStep === 'step2' ? 2 : 3;
+                    const stepBadge = currentStep === 'result'
+                        ? ''
+                        : `<span class="hidden sm:inline-flex items-center px-3 py-1 rounded-full bg-white/90 text-toss-inkLight text-[13px] font-bold">${t.stepCounter(stepNum, 3)}</span>`;
+
+                    headerLeft.innerHTML = `
+                        <button type="button" onclick="goBack()"
+                            class="tactile h-11 sm:h-12 pl-3 pr-4 rounded-2xl bg-white hover:bg-[#F9FAFB] text-toss-ink text-[15px] sm:text-[16px] font-bold shadow-[0_1px_3px_rgba(0,0,0,0.06)] inline-flex items-center gap-1.5 cursor-pointer">
+                            <svg class="w-5 h-5 text-toss-inkSub shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"></path>
+                            </svg>
+                            <span>${t.backBtn}</span>
+                        </button>
+                        ${stepBadge}
+                    `;
+                }
+            }
+
+            if (progressBar) {
+                const progressMap = {
+                    step1: '33.33%',
+                    step2: '66.66%',
+                    step3: '100%',
+                    result: '100%'
+                };
+                progressBar.style.width = progressMap[currentStep] || '33.33%';
+            }
+        }
+
+        /**
+         * 전체 화면 렌더링
+         */
+        function renderApp(animate = true) {
+            renderHeader();
+
+            const main = document.getElementById('app-main');
+            if (!main) return;
+
+            let html = '';
+            if (currentStep === 'step1') {
+                html = buildStep1Html();
+                main.classList.remove('pb-36', 'sm:pb-40');
+                main.classList.add('pb-10', 'sm:pb-14');
+            } else {
+                main.classList.remove('pb-10', 'sm:pb-14');
+                main.classList.add('pb-36', 'sm:pb-40');
+
+                if (currentStep === 'step2') {
+                    html = buildStep2Html();
+                } else if (currentStep === 'step3') {
+                    html = buildStep3Html();
+                } else if (currentStep === 'result') {
+                    html = buildResultHtml();
+                }
+            }
+
+            main.innerHTML = `<div class="${animate ? 'step-enter' : ''} flex-1 flex flex-col">${html}</div>`;
+            renderFooter();
+            if (window.kioskRemote) window.kioskRemote.publishLive();
+        }
+
+        /**
+         * 1단계 화면: 방문예약 여부 확인 + 하이코리아 오류 바로가기
+         */
+        function buildStep1Html() {
+            const t = UI_TEXT[currentLang];
+
+            return `
+                <div class="flex-1 flex flex-col justify-center py-2 sm:py-6">
+                    <section class="mb-7 sm:mb-10">
+                        <h1 class="text-[30px] sm:text-[42px] font-bold text-toss-ink leading-[1.26] tracking-[-0.03em] break-keep">
+                            ${t.s1Title}
+                        </h1>
+                        <p class="text-[17px] sm:text-[20px] text-toss-inkLight mt-2.5 font-medium break-keep">
+                            ${t.s1Sub}
+                        </p>
+                    </section>
+
+                    <!-- 초대형 2지선다 카드 (아이패드 터치 최적화) -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
+                        <button type="button" onclick="selectReservation(true)"
+                            class="tactile min-h-[168px] sm:min-h-[210px] p-6 sm:p-8 rounded-[28px] bg-white hover:bg-[#F9FAFB] text-left shadow-[0_6px_24px_rgba(25,31,40,0.05)] ring-1 ring-inset ring-toss-border/70 flex flex-col justify-between gap-5 cursor-pointer">
+                            <div class="w-14 h-14 rounded-2xl bg-toss-blueLight text-toss-blue flex items-center justify-center">
+                                <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <p class="text-[22px] sm:text-[26px] font-bold text-toss-ink leading-snug break-keep">${t.s1YesTitle}</p>
+                                <p class="text-[15px] sm:text-[17px] text-toss-inkLight font-medium mt-1.5 leading-snug break-keep">${t.s1YesDesc}</p>
+                            </div>
+                        </button>
+
+                        <button type="button" onclick="selectReservation(false)"
+                            class="tactile min-h-[168px] sm:min-h-[210px] p-6 sm:p-8 rounded-[28px] bg-toss-blue hover:bg-toss-blueHover text-left text-white shadow-[0_10px_28px_rgba(49,130,246,0.28)] flex flex-col justify-between gap-5 cursor-pointer">
+                            <div class="w-14 h-14 rounded-2xl bg-white/20 text-white flex items-center justify-center">
+                                <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <p class="text-[22px] sm:text-[26px] font-bold text-white leading-snug break-keep">${t.s1NoTitle}</p>
+                                <p class="text-[15px] sm:text-[17px] text-white/85 font-medium mt-1.5 leading-snug break-keep">${t.s1NoDesc}</p>
+                            </div>
+                        </button>
+                    </div>
+
+                    <!-- 하이코리아 방문예약 오류 바로가기 카드 -->
+                    <button type="button" onclick="selectHikoreaErrorFromStep1()"
+                        class="tactile mt-4 sm:mt-5 w-full px-6 py-5 rounded-[24px] bg-white hover:bg-[#FFFBF4] ring-1 ring-inset ring-[#F3DEC0] text-left flex items-center justify-between gap-4 shadow-[0_2px_10px_rgba(25,31,40,0.03)] cursor-pointer">
+                        <div class="flex items-center gap-4 min-w-0">
+                            <div class="w-12 h-12 rounded-2xl bg-[#FFF3E0] text-[#D97706] flex items-center justify-center shrink-0">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"></path>
+                                </svg>
+                            </div>
+                            <div class="min-w-0">
+                                <p class="text-[17px] sm:text-[19px] font-bold text-toss-ink leading-snug break-keep">${t.s1ErrorTitle}</p>
+                                <p class="text-[14px] sm:text-[15px] text-toss-inkLight font-medium mt-0.5 leading-snug break-keep">${t.s1ErrorDesc}</p>
+                            </div>
+                        </div>
+                        <svg class="w-5 h-5 text-toss-inkFaint shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path>
+                        </svg>
+                    </button>
+                </div>
+            `;
+        }
+
+        /**
+         * 1단계 액션: 예약 여부 선택
+         */
+        function selectReservation(hasReservation) {
+            if (hasReservation) {
+                goToStep('result', 'reserved');
+            } else {
+                selectedExemptIds.clear();
+                selectedTaskIds.clear();
+                goToStep('step2');
+            }
+        }
+
+        /**
+         * 1단계 액션: 하이코리아 방문예약 오류 바로가기
+         */
+        function selectHikoreaErrorFromStep1() {
+            selectedExemptIds.clear();
+            selectedTaskIds.clear();
+            selectedTaskIds.add(HIKOREA_ERROR_ID);
+            goToStep('result', 'hikorea_error');
+        }
+
+        /**
+         * 2단계 항목 토글
+         */
+        function toggleExemptItem(id) {
+            if (selectedExemptIds.has(id)) {
+                selectedExemptIds.delete(id);
+                lastToggledId = null;
+            } else {
+                selectedExemptIds.add(id);
+                lastToggledId = id;
+            }
+            renderApp(false);
+            resetIdleTimer();
+        }
+
+        /**
+         * 3단계 항목 토글
+         */
+        function toggleTaskItem(id) {
+            if (selectedTaskIds.has(id)) {
+                selectedTaskIds.delete(id);
+                lastToggledId = null;
+            } else {
+                selectedTaskIds.add(id);
+                lastToggledId = id;
+            }
+            renderApp(false);
+            resetIdleTimer();
+        }
+
+        /**
+         * 2단계 선택 완료
+         */
+        function confirmStep2() {
+            if (selectedExemptIds.size === 0) return;
+            goToStep('result', 'exempt_doc_ok');
+        }
+
+        /**
+         * 3단계 선택 완료 (선택 항목 조합에 따라 결과 화면 분기)
+         */
+        function confirmStep3() {
+            if (selectedTaskIds.size === 0) return;
+
+            const hasPreScreen = selectedTaskIds.has(PRE_SCREEN_ID);
+            const hasConsult = selectedTaskIds.has(CONSULT_ID);
+            const hasError = selectedTaskIds.has(HIKOREA_ERROR_ID);
+            const regularTaskIds = [...selectedTaskIds].filter(
+                (id) => id !== PRE_SCREEN_ID && id !== CONSULT_ID && id !== HIKOREA_ERROR_ID
+            );
+
+            if (regularTaskIds.length > 0) {
+                goToStep('result', 'task_ok');
+                return;
+            }
+
+            const specialCount = [hasPreScreen, hasConsult, hasError].filter(Boolean).length;
+            if (specialCount > 1) {
+                goToStep('result', 'consult_and_error');
+            } else if (hasPreScreen) {
+                goToStep('result', 'pre_screen_guide');
+            } else if (hasConsult) {
+                goToStep('result', 'consult_ok');
+            } else if (hasError) {
+                goToStep('result', 'hikorea_error');
+            } else {
+                goToStep('result', 'task_ok');
+            }
+        }
+
+        /**
+         * 항목 ID로 원본 항목 객체 조회
+         */
+        function getItemById(id) {
+            const fromExempt = EXEMPT_ITEMS.find((item) => item.key === id);
+            if (fromExempt) return fromExempt;
+            for (const cat of TASK_CATEGORIES) {
+                const found = cat.items.find((item) => item.key === id);
+                if (found) return found;
+            }
+            return null;
+        }
+
+        /**
+         * 공통 선택 카드 마크업 생성 (아이패드 터치 최적화 대형 카드)
+         */
+        function buildItemCardHtml(item, isSelected, toggleFnName, badgeHtml = '') {
+            const label = item[currentLang] || item.ko;
+            const showKoSub = currentLang !== 'ko';
+            const popClass = lastToggledId === item.key && isSelected ? 'check-pop' : '';
+
+            const cardCls = isSelected
+                ? 'bg-toss-blueLight ring-2 ring-inset ring-toss-blue text-toss-ink shadow-[0_4px_14px_rgba(49,130,246,0.12)]'
+                : 'bg-white hover:bg-[#F9FAFB] ring-1 ring-inset ring-toss-border/80 text-toss-inkSub shadow-[0_2px_10px_rgba(25,31,40,0.03)]';
+
+            const circleCls = isSelected
+                ? `bg-toss-blue border-toss-blue text-white ${popClass}`
+                : 'bg-white border-[#D1D6DB] text-transparent';
+
+            return `
+                <button type="button" onclick="${toggleFnName}('${item.key}')"
+                    aria-pressed="${isSelected}"
+                    class="tactile w-full min-h-[82px] sm:min-h-[88px] px-5 sm:px-6 py-4 sm:py-5 rounded-[22px] text-left flex items-center justify-between gap-4 cursor-pointer ${cardCls}">
+                    <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-[18px] sm:text-[20px] font-bold leading-snug break-keep ${isSelected ? 'text-toss-ink' : 'text-toss-inkSub'}">
+                                ${label}
+                            </span>
+                            ${badgeHtml}
+                        </div>
+                        ${showKoSub ? `<p class="text-[13px] sm:text-[14px] text-toss-inkFaint font-medium mt-1 leading-snug break-keep">${item.ko}</p>` : ''}
+                    </div>
+                    <span class="w-8 h-8 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${circleCls}">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="3.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                        </svg>
+                    </span>
+                </button>
+            `;
+        }
+
+        /**
+         * 2단계 화면: 방문예약 예외 대상자 확인
+         */
+        function buildStep2Html() {
+            const t = UI_TEXT[currentLang];
+            const hasSelection = selectedExemptIds.size > 0;
+
+            return `
+                <section class="mb-6 sm:mb-8 flex flex-wrap items-end justify-between gap-3">
+                    <div class="min-w-0">
+                        <span class="inline-flex items-center px-3 py-1 rounded-full bg-[#FFF3E0] text-[#C26A00] text-[13px] sm:text-[14px] font-bold mb-3">
+                            ${t.s2Badge}
+                        </span>
+                        <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                            ${t.s2Title}
+                        </h1>
+                        <p class="text-[16px] sm:text-[18px] text-toss-inkLight mt-2 font-medium break-keep">
+                            ${t.s2Sub}
+                        </p>
+                    </div>
+                    ${hasSelection ? `
+                        <button type="button" onclick="clearCurrentSelections()"
+                            class="tactile h-10 px-4 rounded-xl bg-white text-toss-inkLight hover:text-toss-ink text-[14px] font-bold ring-1 ring-inset ring-toss-border cursor-pointer shrink-0">
+                            ${t.resetInline}
+                        </button>
+                    ` : ''}
+                </section>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
+                    ${EXEMPT_ITEMS.map((item) =>
+                        buildItemCardHtml(item, selectedExemptIds.has(item.key), 'toggleExemptItem')
+                    ).join('')}
+                </div>
+            `;
+        }
+
+        /**
+         * 3단계 화면: 오늘 볼 업무 확인
+         */
+        function buildStep3Html() {
+            const t = UI_TEXT[currentLang];
+            const hasSelection = selectedTaskIds.size > 0;
+
+            const categoriesHtml = TASK_CATEGORIES.map((cat) => {
+                const catTitle = cat.title[currentLang] || cat.title.ko;
+                const tempBadge = cat.isTemp
+                    ? `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-toss-blueLight text-toss-blue text-[12px] sm:text-[13px] font-bold">${t.tempBadge}</span>`
+                    : '';
+
+                const itemsHtml = cat.items.map((item) => {
+                    let badgeHtml = '';
+                    if (item.badge) {
+                        const badgeText = item.badge[currentLang] || item.badge.ko;
+                        const toneCls = item.badgeTone === 'amber'
+                            ? 'bg-[#FFF3E0] text-[#C26A00]'
+                            : 'bg-toss-blueLight text-toss-blue';
+                        badgeHtml = `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[12px] sm:text-[13px] font-bold ${toneCls}">${badgeText}</span>`;
+                    }
+                    return buildItemCardHtml(item, selectedTaskIds.has(item.key), 'toggleTaskItem', badgeHtml);
+                }).join('');
+
+                return `
+                    <section class="mb-7 sm:mb-9">
+                        <div class="flex flex-wrap items-center gap-2 mb-3.5 px-1">
+                            <h2 class="text-[17px] sm:text-[19px] font-bold text-toss-inkMuted">
+                                ${catTitle}
+                            </h2>
+                            ${tempBadge}
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-3.5">
+                            ${itemsHtml}
+                        </div>
+                    </section>
+                `;
+            }).join('');
+
+            return `
+                <section class="mb-6 sm:mb-8 flex flex-wrap items-end justify-between gap-3">
+                    <div class="min-w-0">
+                        <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                            ${t.s3Title}
+                        </h1>
+                        <p class="text-[16px] sm:text-[18px] text-toss-inkLight mt-2 font-medium break-keep">
+                            ${t.s3Sub}
+                        </p>
+                    </div>
+                    ${hasSelection ? `
+                        <button type="button" onclick="clearCurrentSelections()"
+                            class="tactile h-10 px-4 rounded-xl bg-white text-toss-inkLight hover:text-toss-ink text-[14px] font-bold ring-1 ring-inset ring-toss-border cursor-pointer shrink-0">
+                            ${t.resetInline}
+                        </button>
+                    ` : ''}
+                </section>
+
+                ${categoriesHtml}
+            `;
+        }
+
+        /**
+         * 관련 법령 아코디언 토글 (읽는 동안 자동 복귀 타이머 60초 연장)
+         */
+        function toggleLawItem(lawId) {
+            const body = document.getElementById(`law-body-${lawId}`);
+            const chevron = document.getElementById(`law-chevron-${lawId}`);
+            if (!body) return;
+
+            const isHidden = body.classList.contains('hidden');
+            body.classList.toggle('hidden', !isHidden);
+            if (chevron) {
+                chevron.style.transform = isHidden ? 'rotate(180deg)' : 'rotate(0deg)';
+            }
+
+            if (currentStep === 'result' && resultType === 'need_reservation') {
+                startResultTimer(60);
+            }
+        }
+
+        /**
+         * 결과 화면 렌더링
+         */
+        function buildResultHtml() {
+            const t = UI_TEXT[currentLang];
+            const nl2br = (str) => String(str || '').replace(/\n/g, '<br>');
+
+            const buildSelectedSummary = (idSet) => {
+                const items = [...idSet].map(getItemById).filter(Boolean);
+                if (items.length === 0) return '';
+                return `
+                    <div class="mt-6 bg-white rounded-[24px] p-5 sm:p-6 shadow-[0_2px_12px_rgba(25,31,40,0.04)] ring-1 ring-inset ring-toss-border/70">
+                        <p class="text-[14px] sm:text-[15px] font-bold text-toss-inkFaint mb-3">${t.selectedListTitle}</p>
+                        <ul class="space-y-2.5">
+                            ${items.map((item) => `
+                                <li class="flex items-start gap-2.5">
+                                    <span class="w-2 h-2 rounded-full bg-toss-blue mt-2.5 shrink-0"></span>
+                                    <div class="min-w-0">
+                                        <p class="text-[17px] sm:text-[18px] font-bold text-toss-ink leading-snug break-keep">${item[currentLang] || item.ko}</p>
+                                        ${currentLang !== 'ko' ? `<p class="text-[13px] sm:text-[14px] text-toss-inkFaint font-medium mt-0.5">${item.ko}</p>` : ''}
+                                    </div>
+                                </li>
+                            `).join('')}
+                        </ul>
+                    </div>
+                `;
+            };
+
+            const buildTipsCard = (title, tips, accent = 'blue') => {
+                const dotCls = accent === 'amber' ? 'bg-[#D97706]' : 'bg-toss-blue';
+                return `
+                    <div class="mt-6 bg-white rounded-[24px] p-5 sm:p-6 shadow-[0_2px_12px_rgba(25,31,40,0.04)] ring-1 ring-inset ring-toss-border/70">
+                        <p class="text-[15px] sm:text-[16px] font-bold text-toss-ink mb-3.5">${title}</p>
+                        <ul class="space-y-3">
+                            ${tips.map((tip) => `
+                                <li class="flex items-start gap-3">
+                                    <span class="w-2 h-2 rounded-full ${dotCls} mt-2.5 shrink-0"></span>
+                                    <span class="text-[16px] sm:text-[17px] text-toss-inkSub font-medium leading-relaxed break-keep">${tip}</span>
+                                </li>
+                            `).join('')}
+                        </ul>
+                    </div>
+                `;
+            };
+
+            const buildNoticeBox = (title, desc, tone = 'blue') => {
+                const boxCls = tone === 'amber'
+                    ? 'bg-[#FFF8EB] ring-1 ring-inset ring-[#FDE3B3] text-[#9A4D00]'
+                    : 'bg-toss-blueLight/85 ring-1 ring-inset ring-toss-blue/20 text-[#1B64DA]';
+                const descCls = tone === 'amber' ? 'text-[#7C4000]' : 'text-toss-inkSub';
+                return `
+                    <div class="mt-4 rounded-[22px] p-5 sm:p-6 ${boxCls}">
+                        <p class="text-[17px] sm:text-[18px] font-bold leading-snug break-keep">${title}</p>
+                        <p class="text-[15px] sm:text-[16px] ${descCls} font-medium mt-1.5 leading-relaxed break-keep">${desc}</p>
+                    </div>
+                `;
+            };
+
+            // 1) 이미 예약하고 방문한 경우
+            if (resultType === 'reserved') {
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="w-16 h-16 rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center mb-6">
+                                <svg class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                                </svg>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resReservedTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resReservedDesc}
+                            </p>
+                        </div>
+                        ${buildTipsCard(t.resReservedTipTitle, t.resReservedTips, 'blue')}
+                    </div>
+                `;
+            }
+
+            // 2) 2단계 예외 대상자 통과 (증빙 서류 필수 강조)
+            if (resultType === 'exempt_doc_ok') {
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="flex flex-wrap items-center gap-3 mb-6">
+                                <div class="w-16 h-16 rounded-full bg-[#E8F8F0] text-[#059669] flex items-center justify-center">
+                                    <svg class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                                    </svg>
+                                </div>
+                                <span class="inline-flex items-center px-3.5 py-1.5 rounded-full bg-[#FFF3E0] text-[#C26A00] text-[14px] sm:text-[15px] font-bold">
+                                    ${t.docBadge}
+                                </span>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resOkTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resOkDesc}
+                            </p>
+                            ${buildNoticeBox(t.docWarningTitle, t.docWarningDesc, 'amber')}
+                        </div>
+                        ${buildSelectedSummary(selectedExemptIds)}
+                    </div>
+                `;
+            }
+
+            // 3) 3단계 예외 업무 통과 (+ 사전심사/상담/오류 병행 안내)
+            if (resultType === 'task_ok') {
+                const hasPreScreen = selectedTaskIds.has(PRE_SCREEN_ID);
+                const hasConsult = selectedTaskIds.has(CONSULT_ID);
+                const hasError = selectedTaskIds.has(HIKOREA_ERROR_ID);
+
+                const heading = hasError ? t.resOkMixedErrorTitle : t.resOkTitle;
+                const desc = hasError ? t.resOkMixedErrorDesc : t.resOkDesc;
+
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="w-16 h-16 rounded-full bg-[#E8F8F0] text-[#059669] flex items-center justify-center mb-6">
+                                <svg class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2.6" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                                </svg>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(heading)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${desc}
+                            </p>
+                            ${hasPreScreen ? buildNoticeBox(t.inlinePreScreenTitle, t.inlinePreScreenDesc, 'blue') : ''}
+                            ${hasConsult ? buildNoticeBox(t.inlineConsultTitle, t.inlineConsultDesc, 'blue') : ''}
+                            ${hasError ? buildNoticeBox(t.inlineErrorTitle, t.inlineErrorDesc, 'amber') : ''}
+                        </div>
+                        ${buildSelectedSummary(selectedTaskIds)}
+                    </div>
+                `;
+            }
+
+            // 4) 투자이민 사전심사 단독 선택 (자원봉사자·사회복무요원 현장 안내)
+            if (resultType === 'pre_screen_guide') {
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="flex flex-wrap items-center gap-3 mb-6">
+                                <div class="w-16 h-16 rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center">
+                                    <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                                    </svg>
+                                </div>
+                                <span class="inline-flex items-center px-3.5 py-1.5 rounded-full bg-toss-blueLight text-toss-blue text-[14px] sm:text-[15px] font-bold">
+                                    ${t.resPreScreenBadge}
+                                </span>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resPreScreenTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resPreScreenDesc}
+                            </p>
+                            ${buildNoticeBox(t.resPreScreenNoteTitle, t.resPreScreenNoteDesc, 'blue')}
+                        </div>
+                        ${buildSelectedSummary(selectedTaskIds)}
+                    </div>
+                `;
+            }
+
+            // 5) 간단한 상담 단독 선택 (당일 만료 번호표)
+            if (resultType === 'consult_ok') {
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="flex flex-wrap items-center gap-3 mb-6">
+                                <div class="w-16 h-16 rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center">
+                                    <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path>
+                                    </svg>
+                                </div>
+                                <span class="inline-flex items-center px-3.5 py-1.5 rounded-full bg-toss-blueLight text-toss-blue text-[14px] sm:text-[15px] font-bold">
+                                    ${t.resConsultBadge}
+                                </span>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resConsultTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resConsultDesc}
+                            </p>
+                            ${buildNoticeBox(t.resConsultNoteTitle, t.resConsultNoteDesc, 'blue')}
+                        </div>
+                        ${buildSelectedSummary(selectedTaskIds)}
+                    </div>
+                `;
+            }
+
+            // 6) 하이코리아 방문예약 오류 단독 선택 (예약 면제 아님 · 창구 2차 확인)
+            if (resultType === 'hikorea_error') {
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="flex flex-wrap items-center gap-3 mb-6">
+                                <div class="w-16 h-16 rounded-full bg-[#FFF3E0] text-[#D97706] flex items-center justify-center">
+                                    <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"></path>
+                                    </svg>
+                                </div>
+                                <span class="inline-flex items-center px-3.5 py-1.5 rounded-full bg-[#FFF3E0] text-[#C26A00] text-[14px] sm:text-[15px] font-bold">
+                                    ${t.resErrorBadge}
+                                </span>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resErrorTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resErrorDesc}
+                            </p>
+                        </div>
+                        ${buildTipsCard(t.resErrorTipTitle, t.resErrorTips, 'amber')}
+                    </div>
+                `;
+            }
+
+            // 7) 현장 안내·간단한 상담·하이코리아 오류 복수 선택
+            if (resultType === 'consult_and_error') {
+                const hasPreScreen = selectedTaskIds.has(PRE_SCREEN_ID);
+                const hasConsult = selectedTaskIds.has(CONSULT_ID);
+                const hasError = selectedTaskIds.has(HIKOREA_ERROR_ID);
+
+                return `
+                    <div class="max-w-3xl mx-auto w-full">
+                        <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                            <div class="w-16 h-16 rounded-full bg-toss-blueLight text-toss-blue flex items-center justify-center mb-6">
+                                <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                                </svg>
+                            </div>
+                            <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                                ${nl2br(t.resMixedTitle)}
+                            </h1>
+                            <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                                ${t.resMixedDesc}
+                            </p>
+                            ${hasPreScreen ? buildNoticeBox(t.inlinePreScreenTitle, t.inlinePreScreenDesc, 'blue') : ''}
+                            ${hasConsult ? buildNoticeBox(t.inlineConsultTitle, t.inlineConsultDesc, 'blue') : ''}
+                            ${hasError ? buildNoticeBox(t.inlineErrorTitle, t.inlineErrorDesc, 'amber') : ''}
+                        </div>
+                        ${hasError ? buildTipsCard(t.resErrorTipTitle, t.resErrorTips, 'amber') : ''}
+                        ${buildSelectedSummary(selectedTaskIds)}
+                    </div>
+                `;
+            }
+
+            // 8) 해당 사항 없음 (하이코리아 사전예약 안내 + 관련 법령 아코디언)
+            return `
+                <div class="max-w-3xl mx-auto w-full space-y-6">
+                    <div class="bg-white rounded-[32px] p-7 sm:p-10 shadow-[0_8px_28px_rgba(25,31,40,0.06)]">
+                        <div class="w-16 h-16 rounded-full bg-[#FFF0F0] text-[#E11D48] flex items-center justify-center mb-6">
+                            <svg class="w-8 h-8" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                            </svg>
+                        </div>
+                        <h1 class="text-[28px] sm:text-[36px] font-bold text-toss-ink leading-[1.3] tracking-[-0.03em] break-keep">
+                            ${nl2br(t.resNoneTitle)}
+                        </h1>
+                        <p class="text-[17px] sm:text-[19px] text-toss-inkLight mt-3.5 font-medium leading-relaxed break-keep">
+                            ${t.resNoneDesc}
+                        </p>
+
+                        <!-- 하이코리아 바로가기 & 1345 안내 -->
+                        <div class="mt-6 rounded-[24px] bg-toss-surface p-5 sm:p-6 ring-1 ring-inset ring-toss-border/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div class="min-w-0">
+                                <p class="text-[18px] sm:text-[19px] font-bold text-toss-ink">${t.hikoreaBoxTitle}</p>
+                                <p class="text-[15px] text-toss-inkLight font-medium mt-1 break-keep">${t.hikoreaBoxDesc}</p>
+                                <p class="text-[14px] text-toss-blue font-bold mt-2">☎ ${t.callCenterLabel}</p>
+                            </div>
+                            <a href="https://www.hikorea.go.kr" target="_blank" rel="noopener noreferrer"
+                                class="tactile h-12 sm:h-13 px-5 rounded-2xl bg-toss-blue hover:bg-toss-blueHover text-white text-[15px] sm:text-[16px] font-bold inline-flex items-center justify-center gap-1.5 shrink-0">
+                                <span>${t.hikoreaBtn}</span>
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path>
+                                </svg>
+                            </a>
+                        </div>
+                    </div>
+
+                    <!-- 관련 법령 아코디언 -->
+                    <section class="bg-white rounded-[28px] p-6 sm:p-8 shadow-[0_4px_20px_rgba(25,31,40,0.04)]">
+                        <h2 class="text-[20px] sm:text-[22px] font-bold text-toss-ink">${t.lawSectionTitle}</h2>
+                        <p class="text-[14px] sm:text-[15px] text-toss-inkLight font-medium mt-1 mb-5">${t.lawSectionHint}</p>
+
+                        <div class="space-y-3">
+                            ${HIKOREA_LAWS.map((law) => {
+                                const tagText = law.tag[currentLang] || law.tag.ko;
+                                const titleText = law.title[currentLang] || law.title.ko;
+                                const articles = law.articles[currentLang] || law.articles.ko;
+
+                                return `
+                                    <div class="rounded-[20px] bg-toss-surface ring-1 ring-inset ring-toss-border/80 overflow-hidden">
+                                        <button type="button" onclick="toggleLawItem('${law.id}')"
+                                            class="tactile w-full px-5 py-4 text-left flex items-center justify-between gap-3 cursor-pointer">
+                                            <div class="min-w-0">
+                                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-toss-blueLight text-toss-blue text-[12px] font-bold mb-1.5">
+                                                    ${tagText}
+                                                </span>
+                                                <p class="text-[16px] sm:text-[17px] font-bold text-toss-ink leading-snug break-keep">${titleText}</p>
+                                            </div>
+                                            <svg id="law-chevron-${law.id}" class="w-5 h-5 text-toss-inkFaint shrink-0 transition-transform duration-200" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+                                            </svg>
+                                        </button>
+                                        <div id="law-body-${law.id}" class="hidden px-5 pb-5 pt-1 border-t border-toss-border/60">
+                                            <ul class="space-y-2.5 mt-3">
+                                                ${articles.map((art) => `
+                                                    <li class="text-[14px] sm:text-[15px] text-toss-inkSub leading-relaxed font-medium break-keep flex items-start gap-2">
+                                                        <span class="text-toss-blue font-bold mt-0.5">•</span>
+                                                        <span>${art}</span>
+                                                    </li>
+                                                `).join('')}
+                                            </ul>
+                                            <div class="mt-4">
+                                                <a href="${law.url}" target="_blank" rel="noopener noreferrer"
+                                                    class="tactile inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-white hover:bg-toss-blueLight text-toss-blue text-[14px] font-bold ring-1 ring-inset ring-toss-blue/25">
+                                                    <span>${t.lawLinkBtn}</span>
+                                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path>
+                                                    </svg>
+                                                </a>
+                                            </div>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </section>
+                </div>
+            `;
+        }
+
+        /**
+         * 하단 고정 액션 바 렌더링
+         */
+        function renderFooter() {
+            const footer = document.getElementById('app-footer');
+            const inner = document.getElementById('footer-inner');
+            if (!footer || !inner) return;
+
+            const t = UI_TEXT[currentLang];
+
+            if (currentStep === 'step1') {
+                footer.classList.add('hidden');
+                inner.innerHTML = '';
+                return;
+            }
+
+            footer.classList.remove('hidden');
+
+            if (currentStep === 'step2') {
+                const count = selectedExemptIds.size;
+                const confirmLabel = count > 0 ? t.confirmCount(count) : t.confirmIdle;
+                const confirmCls = count > 0
+                    ? 'bg-toss-blue hover:bg-toss-blueHover text-white shadow-[0_6px_18px_rgba(49,130,246,0.28)]'
+                    : 'bg-[#E5E8EB] text-[#9EA6B0] cursor-not-allowed';
+
+                inner.innerHTML = `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button type="button" onclick="goToStep('step3')"
+                            class="tactile h-[62px] sm:h-[68px] px-6 rounded-[20px] bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[18px] sm:text-[20px] font-bold cursor-pointer">
+                            ${t.s2NoneBtn}
+                        </button>
+                        <button type="button" onclick="confirmStep2()" ${count === 0 ? 'disabled' : ''}
+                            class="tactile h-[62px] sm:h-[68px] px-6 rounded-[20px] text-[18px] sm:text-[20px] font-bold ${confirmCls}">
+                            ${confirmLabel}
+                        </button>
+                    </div>
+                `;
+                return;
+            }
+
+            if (currentStep === 'step3') {
+                const count = selectedTaskIds.size;
+                const confirmLabel = count > 0 ? t.confirmCount(count) : t.confirmIdle;
+                const confirmCls = count > 0
+                    ? 'bg-toss-blue hover:bg-toss-blueHover text-white shadow-[0_6px_18px_rgba(49,130,246,0.28)]'
+                    : 'bg-[#E5E8EB] text-[#9EA6B0] cursor-not-allowed';
+
+                inner.innerHTML = `
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <button type="button" onclick="goToStep('result', 'need_reservation')"
+                            class="tactile h-[62px] sm:h-[68px] px-6 rounded-[20px] bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[18px] sm:text-[20px] font-bold cursor-pointer">
+                            ${t.s3NoneBtn}
+                        </button>
+                        <button type="button" onclick="confirmStep3()" ${count === 0 ? 'disabled' : ''}
+                            class="tactile h-[62px] sm:h-[68px] px-6 rounded-[20px] text-[18px] sm:text-[20px] font-bold ${confirmCls}">
+                            ${confirmLabel}
+                        </button>
+                    </div>
+                `;
+                return;
+            }
+
+            if (currentStep === 'result') {
+                inner.innerHTML = `
+                    <div class="flex flex-col gap-3">
+                        <p id="result-countdown-text" class="text-center text-[14px] sm:text-[15px] font-semibold text-toss-inkFaint"></p>
+                        <div class="grid grid-cols-2 gap-3">
+                            <button type="button" onclick="goBack()"
+                                class="tactile h-[60px] sm:h-[66px] px-5 rounded-[20px] bg-toss-bg hover:bg-[#E5E8EB] text-toss-inkSub text-[17px] sm:text-[19px] font-bold cursor-pointer">
+                                ${t.btnRetry}
+                            </button>
+                            <button type="button" onclick="resetAll()"
+                                class="tactile h-[60px] sm:h-[66px] px-5 rounded-[20px] bg-toss-blue hover:bg-toss-blueHover text-white text-[17px] sm:text-[19px] font-bold shadow-[0_6px_18px_rgba(49,130,246,0.28)] cursor-pointer">
+                                ${t.btnHome}
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }
+        }
+
+        /**
+         * 10개 언어 선택 모달 열기
+         */
+        function openLanguageModal() {
+            const modal = document.getElementById('lang-modal');
+            const grid = document.getElementById('lang-modal-grid');
+            const titleEl = document.getElementById('lang-modal-title');
+            const closeBtn = document.getElementById('lang-modal-close-btn');
+            if (!modal || !grid) return;
+
+            const t = UI_TEXT[currentLang];
+            if (titleEl) titleEl.textContent = t.langModalTitle;
+            if (closeBtn) closeBtn.textContent = t.langModalClose;
+
+            grid.innerHTML = SUPPORTED_LANGUAGES.map((lang) => {
+                const isSelected = lang.code === currentLang;
+                const cardCls = isSelected
+                    ? 'bg-toss-blueLight ring-2 ring-inset ring-toss-blue/60 text-toss-ink'
+                    : 'bg-toss-surface hover:bg-[#ECEFF3] text-toss-inkSub';
+                const checkIcon = isSelected
+                    ? `<span class="w-6 h-6 rounded-full bg-toss-blue text-white flex items-center justify-center shrink-0">
+                           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="3.2" viewBox="0 0 24 24">
+                               <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"></path>
+                           </svg>
+                       </span>`
+                    : '';
+
+                return `
+                    <button type="button" onclick="setLanguage('${lang.code}'); closeLanguageModal();"
+                        class="tactile min-h-[76px] px-4 py-3.5 rounded-[20px] text-left flex items-center justify-between gap-2 cursor-pointer ${cardCls}">
+                        <div class="min-w-0">
+                            <p class="text-[17px] sm:text-[18px] font-bold leading-snug truncate">${lang.native}</p>
+                            <p class="text-[13px] ${isSelected ? 'text-toss-blue/85' : 'text-toss-inkFaint'} font-medium mt-0.5 truncate">${lang.sub}</p>
+                        </div>
+                        ${checkIcon}
+                    </button>
+                `;
+            }).join('');
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        /**
+         * 9개 언어 선택 모달 닫기
+         */
+        function closeLanguageModal() {
+            const modal = document.getElementById('lang-modal');
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        /**
+         * 언어 전환
+         */
+        function setLanguage(lang) {
+            if (!UI_TEXT[lang]) return;
+            currentLang = lang;
+            document.documentElement.lang = lang;
+
+            renderApp(false);
+            if (currentStep === 'result') {
+                startResultTimer(getResultTimerDuration(resultType));
+            }
+        }
+
+        /**
+         * 큰 글씨 모드 토글
+         */
+        function toggleLargeText() {
+            isLargeText = !isLargeText;
+            document.documentElement.classList.toggle('large-text', isLargeText);
+            if (window.kioskRemote) window.kioskRemote.publishLive();
+
+            const btn = document.getElementById('btn-large-text');
+            if (!btn) return;
+
+            if (isLargeText) {
+                btn.classList.remove('bg-white', 'text-toss-inkSub');
+                btn.classList.add('bg-toss-ink', 'text-white');
+            } else {
+                btn.classList.remove('bg-toss-ink', 'text-white');
+                btn.classList.add('bg-white', 'text-toss-inkSub');
+            }
+        }
+
+        /**
+         * 결과 화면 자동 복귀 카운트다운 시작
+         */
+        function startResultTimer(duration) {
+            clearResultTimer();
+            let remaining = duration;
+
+            const updateText = () => {
+                const el = document.getElementById('result-countdown-text');
+                if (el) el.textContent = UI_TEXT[currentLang].countdown(remaining);
+            };
+
+            updateText();
+            resultCountdownInterval = setInterval(() => {
+                remaining -= 1;
+                if (remaining <= 0) {
+                    resetAll();
+                } else {
+                    updateText();
+                }
+            }, 1000);
+        }
+
+        function clearResultTimer() {
+            if (resultCountdownInterval) {
+                clearInterval(resultCountdownInterval);
+                resultCountdownInterval = null;
+            }
+        }
+
+        /**
+         * 2·3단계에서 60초간 조작이 없으면 자동으로 첫 화면으로 복귀
+         */
+        function resetIdleTimer() {
+            clearTimeout(idleTimeout);
+            idleTimeout = setTimeout(() => {
+                resetAll();
+            }, 60000);
+        }
+
+        /**
+         * 앱 초기화
+         */
+        function initApp() {
+            try {
+                renderApp(false);
+            } catch (error) {
+                console.error('키오스크 초기화 오류:', error);
+            }
+        }
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initApp);
+        } else {
+            initApp();
+        }
+    </script>
+
+    <script>
+        /**
+         * 관리자 실시간 연동 (kiosk-sync.js)
+         * - 상태 전송: /kiosks/{id}/status (온라인·마지막 응답), /kiosks/{id}/live (현재 단계·언어·선택 항목)
+         * - 이용 기록: 결과 화면 도달 시 /logs/YYYY-MM-DD/ 에 익명 1건
+         * - 원격 제어 수신: /control/{id} (잠금·안내 문구·원격 초기화)
+         * 개인정보는 수집하지 않습니다. 선택 항목은 화면에 있는 범주 이름(한국어)만 보냅니다.
+         */
+        (function () {
+            const noop = () => {};
+            window.kioskRemote = { publishLive: noop, logResult: noop, isLocked: () => false };
+
+            const Sync = window.KioskSync;
+            if (!Sync) {
+                console.warn('[키오스크] kiosk-sync.js를 불러오지 못해 관리자 연동 없이 동작합니다.');
+                return;
+            }
+
+            const cfg = Sync.config || {};
+            const HEARTBEAT_MS = 20000;
+            let backend = null;
+            let locked = false;
+            let resetBaseline = null;
+            let clockTimer = null;
+
+            /** 지금 화면에서 눌러둔 항목 ID */
+            function currentSelectionIds() {
+                if (currentStep === 'step2') return [...selectedExemptIds];
+                if (currentStep === 'step3') return [...selectedTaskIds];
+                if (currentStep === 'result') {
+                    if (resultType === 'exempt_doc_ok') return [...selectedExemptIds];
+                    if (resultType === 'reserved' || resultType === 'need_reservation') return [];
+                    return [...selectedTaskIds];
+                }
+                return [];
+            }
+
+            function snapshot() {
+                const ids = currentSelectionIds();
+                return {
+                    step: currentStep,
+                    lang: currentLang,
+                    largeText: isLargeText,
+                    itemIds: ids,
+                    items: ids.map((id) => (getItemById(id) || {}).ko).filter(Boolean),
+                    resultType: currentStep === 'result' ? (resultType || '') : '',
+                    locked
+                };
+            }
+
+            function publishLive() {
+                if (!backend) return;
+                const data = snapshot();
+                data.updatedAt = backend.timestamp();
+                backend.set(Sync.paths.live, data).catch((error) => console.warn('[키오스크] 현황 전송 실패', error));
+            }
+
+            function logResult() {
+                if (!backend || currentStep !== 'result' || !resultType) return;
+                const data = snapshot();
+                const now = backend.serverNow();
+                backend.push(Sync.paths.logs(Sync.dateKey(now)), {
+                    timestamp: backend.timestamp(),
+                    lang: data.lang,
+                    resultType: data.resultType,
+                    items: data.items,
+                    largeText: data.largeText
+                }).catch((error) => console.warn('[키오스크] 이용 기록 저장 실패', error));
+            }
+
+            /* ---------------- 잠금 오버레이 ---------------- */
+            const overlay = document.getElementById('lock-overlay');
+            const lockedTargets = () => [
+                document.querySelector('header'),
+                document.getElementById('app-main'),
+                document.getElementById('app-footer'),
+                document.getElementById('lang-modal')
+            ].filter(Boolean);
+
+            function updateClock() {
+                const el = document.getElementById('lock-clock');
+                if (!el) return;
+                try {
+                    el.textContent = new Intl.DateTimeFormat('ko-KR', {
+                        timeZone: cfg.timeZone || 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false
+                    }).format(new Date());
+                } catch (error) {
+                    el.textContent = '';
+                }
+            }
+
+            function applyControl(control) {
+                const ctrl = control || {};
+                const nextLocked = ctrl.locked === true;
+
+                document.getElementById('lock-message').textContent =
+                    String(ctrl.message || '').trim() || cfg.defaultLockMessage || '잠시 이용할 수 없어요';
+                document.getElementById('lock-sub-message').textContent =
+                    String(ctrl.subMessage || '').trim() || cfg.defaultLockSubMessage || '';
+
+                // 원격 초기화: 처음 받은 값은 기준점으로만 쓰고, 그 뒤에 바뀐 값만 실행
+                const resetAt = Number(ctrl.resetAt) || 0;
+                if (resetBaseline === null) {
+                    resetBaseline = resetAt;
+                } else if (resetAt > resetBaseline) {
+                    resetBaseline = resetAt;
+                    closeLanguageModal();
+                    resetAll();
+                }
+
+                if (nextLocked === locked) return;
+                locked = nextLocked;
+
+                if (locked) {
+                    // 다음 방문객에게 이전 화면이 남지 않도록 첫 화면으로 돌려 둠
+                    closeLanguageModal();
+                    resetAll();
+                    overlay.classList.remove('hidden');
+                    overlay.classList.add('is-visible');
+                    document.documentElement.classList.add('kiosk-locked');
+                    lockedTargets().forEach((el) => el.setAttribute('inert', ''));
+                    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+                    updateClock();
+                    clockTimer = setInterval(updateClock, 15000);
+                } else {
+                    overlay.classList.add('hidden');
+                    overlay.classList.remove('is-visible');
+                    document.documentElement.classList.remove('kiosk-locked');
+                    lockedTargets().forEach((el) => el.removeAttribute('inert'));
+                    clearInterval(clockTimer);
+                    clockTimer = null;
+                }
+                publishLive();
+            }
+
+            // 잠금 상태에서는 오버레이 바깥의 어떤 터치·키 입력도 통과시키지 않음
+            ['click', 'touchstart', 'pointerdown', 'keydown'].forEach((type) => {
+                document.addEventListener(type, (event) => {
+                    if (!locked) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                }, { capture: true, passive: false });
+            });
+
+            /* ---------------- 연결 상태(Presence / Heartbeat) ---------------- */
+            function startPresence() {
+                const statusPath = Sync.paths.status;
+                backend.onConnected((connected) => {
+                    if (!connected) return;
+                    backend.onDisconnectUpdate(statusPath, { online: false, lastSeen: backend.timestamp() })
+                        .then(() => backend.update(statusPath, { online: true, lastSeen: backend.timestamp() }))
+                        .then(() => publishLive())
+                        .catch((error) => console.warn('[키오스크] 연결 상태 전송 실패', error));
+                });
+
+                const beat = () => backend.update(statusPath, { online: true, lastSeen: backend.timestamp() })
+                    .catch((error) => console.warn('[키오스크] 응답 신호 전송 실패', error));
+                setInterval(beat, HEARTBEAT_MS);
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible') beat();
+                });
+            }
+
+            window.kioskRemote = {
+                publishLive,
+                logResult,
+                isLocked: () => locked
+            };
+
+            Sync.ready.then((ready) => {
+                backend = ready;
+                startPresence();
+                backend.subscribe(Sync.paths.control, applyControl);
+                publishLive();
+            }).catch(() => {
+                // 연결 실패 시에도 키오스크 화면은 그대로 사용
+            });
+        })();
+    </script>
+</body>
+</html>
